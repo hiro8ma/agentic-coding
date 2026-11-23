@@ -111,6 +111,14 @@ class SplitTest(unittest.TestCase):
                 "text": "## D-004 磨く\n### D-001 との違い\n本文\n## D-005 測る\n",
                 "want": [(1, "D-004 磨く", "D-004"), (4, "D-005 測る", "D-005")],
             },
+            "欄の見出しの下の日付の見出しは判断の始まりにしない": {
+                "text": "# 加工の手段を選ぶ\n- 前提 — a\n## 結果\n### 2026-03-02\n減った\n### 2026-04-10\nさらに減った\n",
+                "want": [(1, "加工の手段を選ぶ", None)],
+            },
+            "欄の見出しの後ろの同じ階層の ID の見出しは判断の始まりにする": {
+                "text": "## D-001 削る\n## 前提\na\n## D-002 磨く\n",
+                "want": [(1, "D-001 削る", "D-001"), (4, "D-002 磨く", "D-002")],
+            },
             "英字の続く ID や小文字の ID は判断の始まりにしない": {
                 "text": "## D-001a 削る\n## d-002 磨く\n",
                 "want": [(1, "D-001a 削る", None)],
@@ -136,6 +144,15 @@ class SplitTest(unittest.TestCase):
         self.assertEqual(ids(found), ["D-001", "D-002"])
         self.assertEqual([d.present(P) for d in found], [True, False])
         self.assertEqual([(d.start, d.end) for d in found], [(1, 2), (3, 4)])
+
+    def test_field_headings_do_not_close_a_decision(self) -> None:
+        text = "## D-001 削る\n## 前提\na\n## 結果\nb\n## D-002 磨く\n- 前提 — c\n"
+        found = decisions_of(text)
+        self.assertEqual(ids(found), ["D-001", "D-002"])
+        self.assertEqual([(d.start, d.end) for d in found], [(1, 5), (6, 7)])
+        self.assertEqual(
+            [(d.present(P), d.present(O)) for d in found], [(True, True), (True, False)]
+        )
 
     def test_whole_file_keeps_lines_before_heading(self) -> None:
         decision = one("日付 — 2026-01-01\n\n# D-001 削る\n\n- 前提 — a\n")

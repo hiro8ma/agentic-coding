@@ -269,7 +269,14 @@ def decision_spans(lines: list[str]) -> list[tuple[int, int, int | None]]:
         for index, heading in enumerate(dbc.parse_heading(line) for line in lines)
         if heading is not None
     ]
-    starts = [(i, h) for i, h in headings if _starts_decision(h.text)]
+    starts = []
+    field_level = None
+    for index, heading in headings:
+        if field_level is not None and heading.level > field_level:
+            continue
+        field_level = heading.level if field_of(heading.text) is not None else None
+        if _starts_decision(heading.text):
+            starts.append((index, heading))
     if not starts:
         return [(0, len(lines), headings[0][0] if headings else None)]
     level = min(h.level for _, h in starts)
@@ -279,7 +286,12 @@ def decision_spans(lines: list[str]) -> list[tuple[int, int, int | None]]:
     spans: list[tuple[int, int, int | None]] = []
     for start in tops:
         end = next(
-            (i for i, h in headings if i > start and h.level <= level), len(lines)
+            (
+                i
+                for i, h in headings
+                if i > start and h.level <= level and field_of(h.text) is None
+            ),
+            len(lines),
         )
         spans.append((start, end, start))
     return spans
