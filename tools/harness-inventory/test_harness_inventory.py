@@ -56,6 +56,10 @@ def settings(hooks: dict) -> str:
     return json.dumps({"hooks": hooks})
 
 
+def skill_md(fields: str, body: str) -> str:
+    return f"---\n{fields}---\n\n{body}\n"
+
+
 class QuadrantTest(unittest.TestCase):
     def test_fixture_parts_land_in_their_quadrant(self) -> None:
         quadrants = fixture_report()["quadrants"]
@@ -784,6 +788,130 @@ class AgentTest(unittest.TestCase):
                 base = Path(tmp)
                 write(base, f".codex/agents/{tc['file']}", tc["text"])
                 self.assertEqual([f.message for f in scan(base).findings], tc["want"])
+
+
+class SkillTest(unittest.TestCase):
+    def test_skill_invocation_findings(self) -> None:
+        side = "skill「sample」の本文に {} があり、disable-model-invocation: true が無いので、モデルが自分の判断で起動できる"
+        both = (
+            "skill「sample」に disable-model-invocation: true と user-invocable: false の両方があり、"
+            "モデルは自分の判断で起動せず、利用者の /sample でも動かない"
+        )
+        testCases = {
+            "副作用の操作があり、disable-model-invocation の無い skill は出す": {
+                "fields": "",
+                "body": "Run `git push origin main` after the build",
+                "want": [side.format("git push")],
+            },
+            "disable-model-invocation: false の skill も出す": {
+                "fields": "disable-model-invocation: false\n",
+                "body": "terraform apply -auto-approve",
+                "want": [side.format("terraform apply")],
+            },
+            "disable-model-invocation: true の skill は出さない": {
+                "fields": "disable-model-invocation: true\n",
+                "body": "git push",
+                "want": [],
+            },
+            "true の別の書き方の Yes も読む": {
+                "fields": "disable-model-invocation: Yes\n",
+                "body": "npm publish",
+                "want": [],
+            },
+            "副作用の操作の無い skill は出さない": {
+                "fields": "",
+                "body": "Summarize the diff with git log and gh pr view",
+                "want": [],
+            },
+            "単語の一部の deploy は拾わない": {
+                "fields": "",
+                "body": "Read the deployment notes and deploy_config",
+                "want": [],
+            },
+            "行をまたぐ語は1つの操作として拾わない": {
+                "fields": "",
+                "body": "Read the notes in git\npush notifications are off",
+                "want": [],
+            },
+            "大文字の Deploy も拾う": {
+                "fields": "",
+                "body": "Deploy the service",
+                "want": [side.format("deploy")],
+            },
+            "複数の操作は定数の順に並べる": {
+                "fields": "",
+                "body": "gh pr merge 12\nthen git push",
+                "want": [side.format("git push / gh pr merge")],
+            },
+            "frontmatter の中の語は本文として拾わない": {
+                "fields": "description: Explains git push and deploy rules\n",
+                "body": "Summarize the diff",
+                "want": [],
+            },
+            "両方ある skill は、副作用の操作が無くても出す": {
+                "fields": "disable-model-invocation: true\nuser-invocable: false\n",
+                "body": "Summarize the diff",
+                "want": [both],
+            },
+        }
+        for tn, tc in testCases.items():
+            with self.subTest(tn), tempfile.TemporaryDirectory() as tmp:
+                base = Path(tmp)
+                write(
+                    base,
+                    ".claude/skills/sample/SKILL.md",
+                    skill_md(tc["fields"], tc["body"]),
+                )
+                self.assertEqual([f.message for f in scan(base).findings], tc["want"])
+
+    def test_skill_counts_add_up_across_roots(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "home"
+            repo = Path(tmp) / "repo"
+            write(
+                home,
+                ".claude/skills/a/SKILL.md",
+                skill_md("disable-model-invocation: true\n", "x"),
+            )
+            write(
+                repo,
+                ".claude/skills/b/SKILL.md",
+                skill_md("user-invocable: false\n", "x"),
+            )
+            write(
+                repo,
+                ".claude/skills/c/SKILL.md",
+                skill_md("disable-model-invocation: no\nuser-invocable: true\n", "x"),
+            )
+            write(
+                repo,
+                ".claude/skills/d/SKILL.md",
+                skill_md("disable-model-invocation: on\nuser-invocable: OFF\n", "x"),
+            )
+            write(
+                repo,
+                ".agents/skills/e/SKILL.md",
+                skill_md("disable-model-invocation: true\n", "git push"),
+            )
+            roots = [hi.Root("~", home, True), hi.Root("repo", repo, False)]
+            report = hi.build_report(roots, home)
+            self.assertEqual(
+                report["skills"], {"total": 4, "user_only": 2, "background": 2}
+            )
+
+    def test_fixture_deploy_skill_is_reported(self) -> None:
+        report = fixture_report()
+        self.assertEqual(
+            report["skills"], {"total": 2, "user_only": 0, "background": 0}
+        )
+        self.assertIn(
+            {
+                "where": "repo/.claude/skills/deploy-sample/SKILL.md",
+                "message": "skill「deploy-sample」の本文に deploy があり、disable-model-invocation: true が無いので、モデルが自分の判断で起動できる",
+            },
+            report["findings"],
+        )
+        self.assertIn(".claude/skills の skill 2件", hi.render_markdown(report))
 
 
 class MainTest(unittest.TestCase):

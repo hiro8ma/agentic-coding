@@ -130,8 +130,22 @@ USER_INSTRUCTIONS = (
     ".codex/AGENTS.override.md",
     ".gemini/GEMINI.md",
 )
-PROJECT_SKILL_DIRS = (".claude/skills", ".agents/skills")
-USER_SKILL_DIRS = (".claude/skills", ".agents/skills", ".codex/skills")
+CLAUDE_SKILL_DIR = ".claude/skills"
+PROJECT_SKILL_DIRS = (CLAUDE_SKILL_DIR, ".agents/skills")
+USER_SKILL_DIRS = (CLAUDE_SKILL_DIR, ".agents/skills", ".codex/skills")
+SIDE_EFFECTS = (
+    "git push",
+    "gh pr create",
+    "gh pr merge",
+    "gh release",
+    "terraform apply",
+    "kubectl apply",
+    "kubectl delete",
+    "npm publish",
+    "deploy",
+)
+TRUE_WORDS = {"true", "yes", "on", "1"}
+FALSE_WORDS = {"false", "no", "off", "0"}
 REVIEWER_TOKENS = {
     "review",
     "reviewer",
@@ -181,6 +195,15 @@ LINTER_CALLS = {
 
 _A = r"(?<![A-Za-z0-9_-])"
 _Z = r"(?![A-Za-z0-9_-])"
+_SIDE_EFFECT = tuple(
+    (
+        op,
+        re.compile(
+            _A + r"[ \t]+".join(re.escape(w) for w in op.split()) + _Z, re.IGNORECASE
+        ),
+    )
+    for op in SIDE_EFFECTS
+)
 _SCRIPT = re.compile(
     r"(?<![A-Za-z0-9_])((?:\$\{?[A-Za-z_][A-Za-z0-9_]*(?:[:-][^}]*)?\}?|~)?"
     r"[A-Za-z0-9_./@-]*\.(?:py|sh|bash|js|mjs|cjs|ts|rb|cmd|ps1))(?![A-Za-z0-9_])"
@@ -304,6 +327,13 @@ class Finding:
 
 
 @dataclass
+class SkillCount:
+    total: int = 0
+    user_only: int = 0
+    background: int = 0
+
+
+@dataclass
 class Inventory:
     root: Root
     parts: list[Part] = field(default_factory=list)
@@ -312,6 +342,7 @@ class Inventory:
     permissions: list[Permissions] = field(default_factory=list)
     findings: list[Finding] = field(default_factory=list)
     instructions: list[tuple[str, Path]] = field(default_factory=list)
+    skills: SkillCount = field(default_factory=SkillCount)
 
     def add(
         self,
@@ -438,6 +469,12 @@ class Scanner:
             self.inv.add(
                 CONTEXT, GUIDE, INFERENTIAL, "skill", self.show(path), len(skills)
             )
+            if rel == CLAUDE_SKILL_DIR:
+                for skill in skills:
+                    file = skill / "SKILL.md"
+                    self.check_skill_invocation(
+                        file, file.read_text(encoding="utf-8", errors="replace")
+                    )
             loose = [d.name for d in entries if d not in skills]
             if loose:
                 self.finding(
@@ -464,6 +501,28 @@ class Scanner:
                 "コマンド",
                 self.show(prompts),
                 len(list(prompts.glob("*.md"))),
+            )
+
+    def check_skill_invocation(self, path: Path, text: str) -> None:
+        fields = read_frontmatter(text)
+        user_only = frontmatter_flag(fields, "disable-model-invocation", False)
+        background = not frontmatter_flag(fields, "user-invocable", True)
+        self.inv.skills.total += 1
+        self.inv.skills.user_only += user_only
+        self.inv.skills.background += background
+        name = path.parent.name
+        actions = side_effects(frontmatter_body(text))
+        if actions and not user_only:
+            self.finding(
+                path,
+                f"skill「{name}」の本文に {' / '.join(actions)} があり、"
+                "disable-model-invocation: true が無いので、モデルが自分の判断で起動できる",
+            )
+        if user_only and background:
+            self.finding(
+                path,
+                f"skill「{name}」に disable-model-invocation: true と user-invocable: false の両方があり、"
+                f"モデルは自分の判断で起動せず、利用者の /{name} でも動かない",
             )
 
     def scan_agents(self) -> None:
@@ -1009,6 +1068,33 @@ def tool_name(entry: str) -> str:
     return entry.split("(", 1)[0].strip()
 
 
+def frontmatter_flag(
+    fields: dict[str, list[str] | None], key: str, default: bool
+) -> bool:
+    value = fields.get(key)
+    word = value[0].lower() if value and len(value) == 1 else ""
+    if word in TRUE_WORDS:
+        return True
+    if word in FALSE_WORDS:
+        return False
+    return default
+
+
+def frontmatter_body(text: str) -> str:
+    """read_frontmatter と同じ境界で、frontmatter の後の本文を返す"""
+    lines = text.splitlines()
+    if not lines or lines[0].strip() != "---":
+        return text
+    for index, line in enumerate(lines[1:], 1):
+        if line.strip() == "---":
+            return "\n".join(lines[index + 1 :])
+    return ""
+
+
+def side_effects(body: str) -> list[str]:
+    return [op for op, pattern in _SIDE_EFFECT if pattern.search(body)]
+
+
 def read_toml(text: str) -> tuple[dict[str, str], list[list[str]]]:
     """config.toml の、最上位の1行の値と、表の見出しだけを読む"""
     top: dict[str, str] = {}
@@ -1215,6 +1301,11 @@ def build_report(roots: list[Root], home: Path) -> dict[str, object]:
                 rule_json(rule, []) for rule, found in recurring if not found
             ],
         },
+        "skills": {
+            "total": sum(inv.skills.total for inv in inventories),
+            "user_only": sum(inv.skills.user_only for inv in inventories),
+            "background": sum(inv.skills.background for inv in inventories),
+        },
         "sensors": [asdict(s) for s in sensors],
         "unnamed_sensors": [
             asdict(s) for s in sensors if (s.kind, s.name, s.where) not in named
@@ -1354,6 +1445,17 @@ def render_markdown(report: dict[str, object]) -> str:
             f"- {s['kind']}「{s['name']}」（{s['where']}）"
             for s in report["unnamed_sensors"]
         ]
+
+    skills = report["skills"]
+    if skills["total"]:
+        out += ["", "## skill の起動", ""]
+        out.append(
+            f"{CLAUDE_SKILL_DIR} の skill {skills['total']}件（.agents/skills と .codex/skills は数えない）"
+        )
+        out.append(
+            f"起動を人に残すもの（disable-model-invocation: true）{skills['user_only']}件"
+        )
+        out.append(f"背景知識（user-invocable: false）{skills['background']}件")
 
     if report["findings"]:
         out += ["", "## 確かめること", ""]
