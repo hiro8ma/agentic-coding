@@ -111,6 +111,7 @@ skill も、数えるだけでは、外に出る操作の工程を誰が始め�
 | Codex の custom agent のファイル（`.codex/agents/*.toml`）の `sandbox_mode` / `approval_policy` / `model_provider` / `mcp_servers` | Codex の説明では、これらは custom agent のファイルでは効かず、親のセッションの設定を受け継ぐ。レビュー役に `sandbox_mode = "read-only"` と書いても、読み取り専用にならない |
 | skill（`.claude/skills/*/SKILL.md`）の本文に副作用のある操作（`git push` / `gh pr create` / `gh pr merge` / `gh release` / `terraform apply` / `kubectl apply` / `kubectl delete` / `npm publish` / 単語の `deploy`）があり、`disable-model-invocation: true` が無い | Claude Code は既定で、skill を利用者の `/name` でもモデルの判断でも起動する。`disable-model-invocation: true` があると、モデルは自分の判断では起動しない |
 | skill に `disable-model-invocation: true` と `user-invocable: false` の両方がある | `user-invocable: false` の skill は、利用者が `/name` と打っても動かない。2つを合わせると、モデルの判断でも利用者の `/name` でも動かない |
+| サブエージェントの定義（`.claude/agents/*.md`）に `name` があり、`description` が無いか空 | Claude Code の説明では、`name` があり `description` が無い定義は読み込まれず、debug のログに理由が書かれる。Claude は `description` を読んで委譲するかを決める |
 
 skill の点検は次のように読む
 
@@ -120,10 +121,19 @@ skill の点検は次のように読む
 - 操作の語は、大文字と小文字を問わず、英数字 / `_` / `-` との境界で区切る（`deployment` と `deploy_config` は拾わない）。2語以上の操作は、語の間に空白かタブを1つ以上置いたもので、行をまたがない
 - 集計として、skill の数 / 起動を人に残すもの（`disable-model-invocation: true`）/ 背景知識（`user-invocable: false`）の数を、「skill の起動」の節と `--json` の `skills` に出す
 
+サブエージェントの定義は次のように数える
+
+- 読むのは、プロジェクトと利用者の `.claude/agents/*.md`。`name` の無いファイルは、Claude Code が説明の文書として扱うので数えない
+- `tools` は、値のあるものを「書いている」、キーが無いか値が空のものを「省いている」に数える。省くとすべての道具を受け継ぐが、意図して省くことも多いので「確かめること」には出さない
+- `model` は、値を `haiku` / `sonnet` / `opus` / `inherit` / その他に分ける。完全なモデルの ID と、`fable` などほかの別名は、その他に入る
+- 書く道具を使えるかは、レビュー役の点検と同じ関数で決める。`tools` が無ければすべての道具とし、そこから `disallowedTools` を引く
+- 集計を、「サブエージェントの定義」の節と `--json` の `agents` に出す
+- 2x2 と部品の表のサブエージェントの数は、`name` の無いファイルも数えるので、定義の数と合わないことがある
+
 ## 出力
 
 fixture に流した出力の先頭は次のとおり
-この後に「skill の起動」の集計と、「確かめること」「部品」「hook」「許可と sandbox」の表が続く
+この後に「skill の起動」と「サブエージェントの定義」の集計と、「確かめること」「部品」「hook」「許可と sandbox」の表が続く
 
 ```text
 # harness-inventory
@@ -163,9 +173,10 @@ hook の表には、コマンドごとに登録されたイベントを並べる
 同じコマンドが多くのイベントに付いていれば、通知や記録の転送であることが多い
 2x2 の数は hook の役割をイベントで決めるので、こうした転送も sensor の hook に数える
 
-`--json` では、`quadrants`（2x2 の各欄）/ `outside` / `parts` / `hooks` / `permissions` / `instruction_files` / `rules` / `skills` / `sensors` / `unnamed_sensors` / `findings` を出す
+`--json` では、`quadrants`（2x2 の各欄）/ `outside` / `parts` / `hooks` / `permissions` / `instruction_files` / `rules` / `skills` / `agents` / `sensors` / `unnamed_sensors` / `findings` を出す
 `rules` の `backed_ratio` が、名前が出る規則の割合
 `skills` の `total` / `user_only` / `background` が、`.claude/skills` の skill の数 / 起動を人に残すものの数 / 背景知識の数
+`agents` の `total` / `tools_listed` / `tools_omitted` / `model_listed` / `models` / `writable` が、`.claude/agents` の定義の数 / `tools` を書いているもの / 省いているもの / `model` を書いているもの / `model` の値ごとの数（`haiku` / `sonnet` / `opus` / `inherit` / `other`）/ 書く道具を使えるものの数
 
 ## 使う
 
@@ -193,7 +204,7 @@ python3 -m unittest discover -s tools/harness-inventory
 ```
 
 fixture は合成のリポジトリとホームで、実在の組織や人の情報と、本物の鍵は含まない
-30件のテストが Python 3.9.6と3.15.0で通り、ruff check と ruff format で確かめた
+35件のテストが Python 3.9.6と3.15.0で通り、ruff check と ruff format で確かめた
 
 次のように実装を壊すと、テストが落ちることも確かめた
 壊した実装は、リポジトリの外の複製で試した
@@ -217,12 +228,12 @@ fixture は合成のリポジトリとホームで、実在の組織や人の情
 | config.toml の複数行の配列を読み飛ばさない | config.toml |
 | `.rules` のコメントの行を読む | execpolicy |
 | `SKILL.md` の無い項目も skill に数える | fixture の2x2 / SKILL.md の無い項目 |
-| `tools` の無いレビュー役を書けないと見る | 書けるレビュー役 |
-| `disallowedTools` を読まない | 書けるレビュー役 |
+| `tools` の無いレビュー役を書けないと見る | 書けるレビュー役 / 定義の tools の集計 / 定義の数の集計 |
+| `disallowedTools` を読まない | 書けるレビュー役 / 定義の tools の集計 |
 | `Edit(src/**)` の指定子を外さずに道具の名前と比べる | 書けるレビュー役 |
 | YAML のブロックの配列 / 1行の配列を読まない | 書けるレビュー役 |
 | frontmatter の終わりの `---` で止まらない | 書けるレビュー役 |
-| レビュー役でないサブエージェントも点検する | 書けるレビュー役 |
+| レビュー役でないサブエージェントも点検する | 書けるレビュー役 / 定義の description の点検 |
 | ディレクトリや切れたリンクのサブエージェントも読む | 読めないサブエージェント |
 | custom agent の効かないキーから `sandbox_mode` を外す | custom agent の効かないキー |
 | custom agent のファイルを config.toml と同じ読み方でなく、行の正規表現で読む | custom agent の効かないキー |
@@ -241,6 +252,18 @@ fixture は合成のリポジトリとホームで、実在の組織や人の情
 | 集計で最初のルートを落とす | skill の数の集計 / fixture の skill |
 | 操作を一覧の逆の順に並べる | skill の起動の点検 |
 | テキストの出力に「skill の起動」の節を出さない | fixture の skill |
+| 値の空の `tools` を、書いているに数える | 定義の tools の集計 |
+| 書けるかを `tools` の有無だけで決め、`disallowedTools` と `tools` の中身を見ない | 定義の tools の集計 |
+| `tools` の無い定義を書けないと見る | 定義の tools の集計 / 定義の数の集計 |
+| 空の文字列の `model` も、書いているに数える | 定義の model の集計 |
+| `inherit` を別名から外す | 定義の model の集計 / 定義の数の集計 |
+| 空の文字列の `description` を見逃す | 定義の description の点検 |
+| `description` のキーがあれば、値が空でも有るとする | 定義の description の点検 |
+| `name` の無いファイルも定義に数えて点検する | 定義の description の点検 |
+| レビュー役の定義だけを数えて点検する | 定義の tools / model / description / 数の集計 / fixture の定義 |
+| 定義の集計で最初のルートを落とす | 定義の数の集計 / 定義の model の集計 |
+| テキストの出力に「サブエージェントの定義」の節を出さない | 定義の model の集計 / fixture の定義 |
+| model の「その他」を `other` のまま出す | 定義の model の集計 |
 
 ## 限界
 
@@ -249,7 +272,7 @@ fixture は合成のリポジトリとホームで、実在の組織や人の情
 - plugin の中の hook と skill、managed の設定、`~/.claude.json` のプロジェクトごとの MCP サーバー、Codex の profile ごとの設定、メモリのディレクトリは読まない
 - config.toml は、最上位の1行の値と表の見出しだけを読む。値の中の括弧の数で複数行の配列を飛ばすので、文字列の中に括弧があると読み違える
 - CI の起動の条件と中身は、YAML を解かずに行の形で読む。`npm run lint` のように別のファイルを通して linter を呼ぶ CI は、「名前が出ない」になる
-- レビュー役のサブエージェントは名前の語だけで決める。2x2 の数と書く道具の点検を合わせるため、description は読まない。`eval` のような語は、レビューでない役の名前にも入る
+- レビュー役のサブエージェントは名前の語だけで決める。2x2 の数と書く道具の点検を合わせるため、レビュー役かを決めるときは description を読まない。`eval` のような語は、レビューでない役の名前にも入る
 - Bash と MCP の道具は、書く道具に数えない。Bash でもファイルは書けるが、テストを流すレビュー役には要ることが多い
 - `permissionMode: plan` は、書けない設定として扱わない。親のセッションが bypassPermissions / acceptEdits / auto のとき、サブエージェントの permissionMode は無視される
 - サブエージェントと skill の frontmatter は YAML を解かずに、最上位のキーの1行の値とブロックの配列だけを読む。値の後のコメント（`Edit # 理由` / `true # 理由`）と、複数行にまたがる `[ ]` の配列は読み違える。サブエージェントでは書ける道具を見落とし、skill では真偽の値を既定の値として読む
@@ -259,6 +282,10 @@ fixture は合成のリポジトリとホームで、実在の組織や人の情
 - 単語の `deploy` は、`kubectl get deploy` のような読むだけのコマンドや、説明の文の deploy も拾う。`gh release` も、`gh release view` のような読むだけのコマンドを拾う。手元の利用者の設定では、拾った4件がどれも説明の文か読むだけのコマンドの deploy だった
 - skill の起動の点検は `.claude/skills` だけを読む。`disable-model-invocation` と `user-invocable` は Claude Code の frontmatter のキーなので、`.agents/skills` と `~/.codex/skills` の skill は点検しない
 - サブディレクトリの `.claude/skills`、`--add-dir` で足したディレクトリ、claude.ai から同期した skill（`~/.claude/skills/synced/` の下）は読まない。skill の `allowed-tools` も読まない
+- サブエージェントの定義の本文が、親に返す内容を定めているかは点検しない。返す形を決める決まった語が無く、語の一覧では決められないため
+- サブエージェントの定義は `.claude/agents` の直下の `*.md` だけを読む。Claude Code の説明では、下のディレクトリの定義も読まれる
+- `description:` の次の行から字下げして値を書く形（YAML の複数行の plain scalar）は、値が空と読み、「description が無い」と誤って出す。`>` や `|` で始める形は読み違えない
+- `name` が `-` で始まる / `:` を含む / 256文字を超えるなど、Claude Code が定義を読み飛ばすほかの条件は点検しない
 
 ## 確かめていないこと
 
@@ -268,6 +295,9 @@ fixture は合成のリポジトリとホームで、実在の組織や人の情
 - custom agent のファイルの `sandbox_mode` などが効かないことは、Codex の説明の文（2026-11-27に読んだ）で確かめた。Codex を動かしては確かめていない
 - `disable-model-invocation: true` と `user-invocable: false` を合わせた動きは、Claude Code の skill の説明（2026-11-27に読んだ）の表の2つの行を組み合わせた読みで、説明には書かれていない。説明では `disable-model-invocation: true` のモデルの起動は「Not on its own」で、利用者のメッセージに `/name` が語として入るときは呼べる。`user-invocable: false` のときにこの経路が残るかは、Claude Code を動かして確かめていない
 - Codex が skill の起動をどこで制御するかと、`.agents/skills` の skill に同じキーが効くかは確かめていない
+- `name` があり `description` が無い定義を読み飛ばすことと、`name` の無いファイルを説明の文書として扱うことは、Claude Code のサブエージェントの説明の文（2026-11-27に読んだ）で確かめた。Claude Code を動かしては確かめていない
+- `description` が空の文字列（`description: ""`）の定義を Claude Code が読み込むかは、説明に書かれていない。読み込まれないとは言い切らず、「委譲するかを決める手がかりが無い」と出す
+- キーだけで値の無い `description:`（YAML の null）を、Claude Code が `description` の無い定義と同じに扱うかも、説明に書かれていない。この道具は無いものとして読み、「読み込まない」と出す
 - 副作用の操作で拾った skill のうち、本当に外に出る操作をするものの割合（適合率）は、正解を付けたデータで測っていない
 - このリポジトリと手元の利用者の設定で試した。ほかの形のリポジトリでの動きは確かめていない
 

@@ -752,6 +752,150 @@ class AgentTest(unittest.TestCase):
             )
             self.assertEqual(inv.findings, [])
 
+    def test_agent_definition_tools_counts(self) -> None:
+        testCases = {
+            "tools の無い定義は省いているに数え、書く道具を受け継ぐので書けるに数える": {
+                "fields": "",
+                "want": {"tools_listed": 0, "tools_omitted": 1, "writable": 1},
+            },
+            "値の空の tools は省いているに数える": {
+                "fields": "tools:\n",
+                "want": {"tools_listed": 0, "tools_omitted": 1, "writable": 1},
+            },
+            "tools に読む道具だけを書いた定義は書けるに数えない": {
+                "fields": "tools: Read, Grep\n",
+                "want": {"tools_listed": 1, "tools_omitted": 0, "writable": 0},
+            },
+            "tools に Write を書いた定義は書けるに数える": {
+                "fields": "tools: Read, Write\n",
+                "want": {"tools_listed": 1, "tools_omitted": 0, "writable": 1},
+            },
+            "disallowedTools で書く道具をすべて外した定義は書けるに数えない": {
+                "fields": "disallowedTools: Edit, Write, NotebookEdit\n",
+                "want": {"tools_listed": 0, "tools_omitted": 1, "writable": 0},
+            },
+        }
+        for tn, tc in testCases.items():
+            with self.subTest(tn), tempfile.TemporaryDirectory() as tmp:
+                base = Path(tmp)
+                write(
+                    base,
+                    ".claude/agents/planner.md",
+                    f"---\nname: planner\ndescription: x\n{tc['fields']}---\n\nBody\n",
+                )
+                agents = scan(base).agents
+                self.assertEqual(agents.total, 1)
+                self.assertEqual(
+                    {k: getattr(agents, k) for k in tc["want"]}, tc["want"]
+                )
+
+    def test_agent_model_counts(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            for name, model in (
+                ("a", "model: haiku\n"),
+                ("b", "model: sonnet\n"),
+                ("c", 'model: "opus"\n'),
+                ("d", "model: inherit\n"),
+                ("e", "model: example-model-id\n"),
+                ("f", 'model: ""\n'),
+                ("g", ""),
+            ):
+                write(
+                    base,
+                    f".claude/agents/{name}.md",
+                    f"---\nname: {name}\ndescription: x\n{model}---\n\nBody\n",
+                )
+            report = hi.build_report([hi.Root("r", base, False)], base)
+            agents = report["agents"]
+            self.assertEqual((agents["total"], agents["model_listed"]), (7, 5))
+            self.assertEqual(
+                agents["models"],
+                {"haiku": 1, "sonnet": 1, "opus": 1, "inherit": 1, "other": 1},
+            )
+            self.assertIn(
+                "model を書いているもの5件（haiku 1件 / sonnet 1件 / opus 1件 / inherit 1件 / その他1件）",
+                hi.render_markdown(report),
+            )
+
+    def test_agent_description_findings(self) -> None:
+        missing = "サブエージェント「planner」に description が無く、Claude Code はこの定義を読み込まない"
+        empty = "サブエージェント「planner」の description が空で、Claude が委譲するかを決める手がかりが無い"
+        testCases = {
+            "description の無い定義は出す": {
+                "text": "---\nname: planner\n---\n\nBody\n",
+                "want": ([missing], 1),
+            },
+            "値の空の description は無いとして出す": {
+                "text": "---\nname: planner\ndescription:\n---\n\nBody\n",
+                "want": ([missing], 1),
+            },
+            "空の文字列の description は空として出す": {
+                "text": '---\nname: planner\ndescription: ""\n---\n\nBody\n',
+                "want": ([empty], 1),
+            },
+            "description のある定義は出さない": {
+                "text": "---\nname: planner\ndescription: Plan tasks\n---\n\nBody\n",
+                "want": ([], 1),
+            },
+            "折り返しの記号で始まる description は出さない": {
+                "text": "---\nname: planner\ndescription: >-\n  Plan tasks\n  in order\n---\n\nBody\n",
+                "want": ([], 1),
+            },
+            "name の無いファイルは説明の文書として数えず、出さない": {
+                "text": "# Agents\n\nNotes for the team\n",
+                "want": ([], 0),
+            },
+        }
+        for tn, tc in testCases.items():
+            with self.subTest(tn), tempfile.TemporaryDirectory() as tmp:
+                base = Path(tmp)
+                write(base, ".claude/agents/planner.md", tc["text"])
+                inv = scan(base)
+                self.assertEqual(
+                    ([f.message for f in inv.findings], inv.agents.total), tc["want"]
+                )
+
+    def test_agent_counts_add_up_across_roots(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "home"
+            repo = Path(tmp) / "repo"
+            write(
+                home,
+                ".claude/agents/planner.md",
+                "---\nname: planner\ndescription: x\nmodel: haiku\n---\n",
+            )
+            write(
+                repo,
+                ".claude/agents/researcher.md",
+                "---\nname: researcher\ndescription: x\ntools: Read\n---\n",
+            )
+            roots = [hi.Root("~", home, True), hi.Root("repo", repo, False)]
+            report = hi.build_report(roots, home)
+            self.assertEqual(
+                report["agents"],
+                {
+                    "total": 2,
+                    "tools_listed": 1,
+                    "tools_omitted": 1,
+                    "model_listed": 1,
+                    "models": {
+                        "haiku": 1,
+                        "sonnet": 0,
+                        "opus": 0,
+                        "inherit": 0,
+                        "other": 0,
+                    },
+                    "writable": 1,
+                },
+            )
+
+    def test_fixture_agent_definitions_section(self) -> None:
+        out = hi.render_markdown(fixture_report())
+        self.assertIn("## サブエージェントの定義", out)
+        self.assertIn(".claude/agents の定義2件", out)
+        self.assertIn("省いて、すべての道具を受け継ぐもの2件", out)
+
     def test_codex_agent_session_keys_are_reported(self) -> None:
         message = (
             "custom agent のファイルの {} は効かず、親のセッションの設定を受け継ぐ"

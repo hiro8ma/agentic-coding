@@ -162,6 +162,8 @@ REVIEWER_TOKENS = {
     "qa",
 }
 WRITE_TOOLS = ("Edit", "Write", "NotebookEdit")
+AGENT_MODELS = ("haiku", "sonnet", "opus", "inherit")
+OTHER_MODEL = "other"
 CODEX_PARENT_KEYS = ("sandbox_mode", "approval_policy", "model_provider", "mcp_servers")
 
 LINTER_CONFIGS: tuple[tuple[str, re.Pattern[str]], ...] = (
@@ -334,6 +336,17 @@ class SkillCount:
 
 
 @dataclass
+class AgentCount:
+    total: int = 0
+    tools_listed: int = 0
+    tools_omitted: int = 0
+    models: dict[str, int] = field(
+        default_factory=lambda: dict.fromkeys((*AGENT_MODELS, OTHER_MODEL), 0)
+    )
+    writable: int = 0
+
+
+@dataclass
 class Inventory:
     root: Root
     parts: list[Part] = field(default_factory=list)
@@ -343,6 +356,7 @@ class Inventory:
     findings: list[Finding] = field(default_factory=list)
     instructions: list[tuple[str, Path]] = field(default_factory=list)
     skills: SkillCount = field(default_factory=SkillCount)
+    agents: AgentCount = field(default_factory=AgentCount)
 
     def add(
         self,
@@ -540,8 +554,11 @@ class Scanner:
                 text = agent.read_text(encoding="utf-8", errors="replace")
                 if agent.suffix == ".toml":
                     self.check_codex_agent(agent, text)
-                elif reviewer:
-                    self.check_reviewer_tools(agent, text)
+                    continue
+                fields = read_frontmatter(text)
+                self.check_agent_definition(agent, fields)
+                if reviewer:
+                    self.check_reviewer_tools(agent, fields)
             self.inv.add(
                 CONTEXT,
                 GUIDE,
@@ -560,16 +577,42 @@ class Scanner:
                 note=" / ".join(reviewers),
             )
 
-    def check_reviewer_tools(self, path: Path, text: str) -> None:
-        fields = read_frontmatter(text)
-        tools = fields.get("tools")
-        denied = {tool_name(t) for t in fields.get("disallowedTools") or []}
-        allowed = set(WRITE_TOOLS) if tools is None else {tool_name(t) for t in tools}
-        writable = [t for t in WRITE_TOOLS if t in allowed and t not in denied]
+    def check_agent_definition(
+        self, path: Path, fields: dict[str, list[str] | None]
+    ) -> None:
+        if not fields.get("name"):
+            return
+        count = self.inv.agents
+        count.total += 1
+        if fields.get("tools") is None:
+            count.tools_omitted += 1
+        else:
+            count.tools_listed += 1
+        model = fields.get("model")
+        if model:
+            name = model[0] if len(model) == 1 else ""
+            count.models[name if name in AGENT_MODELS else OTHER_MODEL] += 1
+        count.writable += bool(writable_tools(fields))
+        description = fields.get("description")
+        if description is None:
+            self.finding(
+                path,
+                f"サブエージェント「{path.stem}」に description が無く、Claude Code はこの定義を読み込まない",
+            )
+        elif not description:
+            self.finding(
+                path,
+                f"サブエージェント「{path.stem}」の description が空で、Claude が委譲するかを決める手がかりが無い",
+            )
+
+    def check_reviewer_tools(
+        self, path: Path, fields: dict[str, list[str] | None]
+    ) -> None:
+        writable = writable_tools(fields)
         if writable:
             how = (
                 "tools の指定がなく、すべての道具を受け継ぐ"
-                if tools is None
+                if fields.get("tools") is None
                 else "tools に書いてある"
             )
             self.finding(
@@ -1068,6 +1111,13 @@ def tool_name(entry: str) -> str:
     return entry.split("(", 1)[0].strip()
 
 
+def writable_tools(fields: dict[str, list[str] | None]) -> list[str]:
+    tools = fields.get("tools")
+    denied = {tool_name(t) for t in fields.get("disallowedTools") or []}
+    allowed = set(WRITE_TOOLS) if tools is None else {tool_name(t) for t in tools}
+    return [t for t in WRITE_TOOLS if t in allowed and t not in denied]
+
+
 def frontmatter_flag(
     fields: dict[str, list[str] | None], key: str, default: bool
 ) -> bool:
@@ -1306,6 +1356,7 @@ def build_report(roots: list[Root], home: Path) -> dict[str, object]:
             "user_only": sum(inv.skills.user_only for inv in inventories),
             "background": sum(inv.skills.background for inv in inventories),
         },
+        "agents": agent_json([inv.agents for inv in inventories]),
         "sensors": [asdict(s) for s in sensors],
         "unnamed_sensors": [
             asdict(s) for s in sensors if (s.kind, s.name, s.where) not in named
@@ -1331,6 +1382,20 @@ def hook_parts(inventories: list[Inventory]) -> list[Part]:
             key = (inv.root.label, layer, role, method, kind, hook.source)
             totals[key] = totals.get(key, 0) + 1
     return [Part(*key, count, unit="本") for key, count in totals.items()]
+
+
+def agent_json(counts: list[AgentCount]) -> dict[str, object]:
+    models = {
+        key: sum(c.models[key] for c in counts) for key in (*AGENT_MODELS, OTHER_MODEL)
+    }
+    return {
+        "total": sum(c.total for c in counts),
+        "tools_listed": sum(c.tools_listed for c in counts),
+        "tools_omitted": sum(c.tools_omitted for c in counts),
+        "model_listed": sum(models.values()),
+        "models": models,
+        "writable": sum(c.writable for c in counts),
+    }
 
 
 def part_order(part: Part) -> tuple[int, int, str, str]:
@@ -1456,6 +1521,28 @@ def render_markdown(report: dict[str, object]) -> str:
             f"起動を人に残すもの（disable-model-invocation: true）{skills['user_only']}件"
         )
         out.append(f"背景知識（user-invocable: false）{skills['background']}件")
+
+    agents = report["agents"]
+    if agents["total"]:
+        out += ["", "## サブエージェントの定義", ""]
+        out.append(
+            f".claude/agents の定義{agents['total']}件（name の無いファイルと .codex/agents は数えない）"
+        )
+        out.append(
+            f"tools を書いているもの{agents['tools_listed']}件 / 省いて、すべての道具を受け継ぐもの{agents['tools_omitted']}件"
+        )
+        models = " / ".join(
+            count_text("その他" if key == OTHER_MODEL else key, n, "件")
+            for key, n in agents["models"].items()
+            if n
+        )
+        out.append(
+            f"model を書いているもの{agents['model_listed']}件"
+            + (f"（{models}）" if models else "")
+        )
+        out.append(
+            f"書く道具（{' / '.join(WRITE_TOOLS)}）を使えるもの{agents['writable']}件"
+        )
 
     if report["findings"]:
         out += ["", "## 確かめること", ""]
