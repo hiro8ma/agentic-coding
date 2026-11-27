@@ -658,6 +658,134 @@ class DiscoveryTest(unittest.TestCase):
             )
 
 
+class AgentTest(unittest.TestCase):
+    def test_reviewer_that_can_write_is_reported(self) -> None:
+        inherited = "レビュー役のサブエージェントが {} でファイルを書ける（tools の指定がなく、すべての道具を受け継ぐ）"
+        listed = (
+            "レビュー役のサブエージェントが {} でファイルを書ける（tools に書いてある）"
+        )
+        testCases = {
+            "tools の指定がないレビュー役は書く道具を全部受け継ぐ": {
+                "file": "code-reviewer.md",
+                "fields": "",
+                "want": [inherited.format("Edit / Write / NotebookEdit")],
+            },
+            "tools に Edit を書いたレビュー役は書ける": {
+                "file": "code-reviewer.md",
+                "fields": "tools: Read, Grep, Edit\n",
+                "want": [listed.format("Edit")],
+            },
+            "YAML のブロックの配列の tools も読む": {
+                "file": "code-reviewer.md",
+                "fields": "tools:\n  - Read\n  - Write\n",
+                "want": [listed.format("Write")],
+            },
+            "YAML の1行の配列の tools も読む": {
+                "file": "code-reviewer.md",
+                "fields": 'tools: [Read, "NotebookEdit"]\n',
+                "want": [listed.format("NotebookEdit")],
+            },
+            "読む道具と Bash だけのレビュー役は出さない": {
+                "file": "code-reviewer.md",
+                "fields": "tools: Read, Grep, Glob, Bash\n",
+                "want": [],
+            },
+            "disallowedTools で書く道具を全部外したレビュー役は出さない": {
+                "file": "code-reviewer.md",
+                "fields": "disallowedTools: Edit, Write, NotebookEdit\n",
+                "want": [],
+            },
+            "disallowedTools で外し残した書く道具を出す": {
+                "file": "code-reviewer.md",
+                "fields": "disallowedTools: Write, Edit\n",
+                "want": [inherited.format("NotebookEdit")],
+            },
+            "disallowedTools は tools に書いた道具も外す": {
+                "file": "code-reviewer.md",
+                "fields": "tools: Read, Edit\ndisallowedTools: Edit\n",
+                "want": [],
+            },
+            "指定子の付いた disallowedTools も道具ごと外す": {
+                "file": "code-reviewer.md",
+                "fields": "disallowedTools: Edit(src/**), Write, NotebookEdit\n",
+                "want": [],
+            },
+            "綴りの違うキーは読まれず、tools の指定がないのと同じ": {
+                "file": "code-reviewer.md",
+                "fields": "allowed-tools: Read, Grep\n",
+                "want": [inherited.format("Edit / Write / NotebookEdit")],
+            },
+            "frontmatter の後の本文の tools は読まない": {
+                "file": "code-reviewer.md",
+                "fields": "---\ntools: Read\n",
+                "want": [inherited.format("Edit / Write / NotebookEdit")],
+            },
+            "レビュー役でないサブエージェントは出さない": {
+                "file": "planner.md",
+                "fields": "",
+                "want": [],
+            },
+        }
+        for tn, tc in testCases.items():
+            with self.subTest(tn), tempfile.TemporaryDirectory() as tmp:
+                base = Path(tmp)
+                write(
+                    base,
+                    f".claude/agents/{tc['file']}",
+                    f"---\nname: x\ndescription: x\n{tc['fields']}---\n\nBody\n",
+                )
+                self.assertEqual([f.message for f in scan(base).findings], tc["want"])
+
+    def test_unreadable_agent_entry_is_counted_without_reading(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            (base / ".claude/agents/code-reviewer.md").mkdir(parents=True)
+            (base / ".claude/agents/qa.md").symlink_to(base / "gone.md")
+            inv = scan(base)
+            self.assertEqual(
+                [(p.kind, p.count) for p in inv.parts if "エージェント" in p.kind],
+                [("レビュー役のサブエージェント", 2)],
+            )
+            self.assertEqual(inv.findings, [])
+
+    def test_codex_agent_session_keys_are_reported(self) -> None:
+        message = (
+            "custom agent のファイルの {} は効かず、親のセッションの設定を受け継ぐ"
+        )
+        testCases = {
+            "sandbox_mode は効かない": {
+                "file": "reviewer.toml",
+                "text": 'name = "reviewer"\nsandbox_mode = "read-only"\n',
+                "want": [message.format("sandbox_mode")],
+            },
+            "レビュー役でなくても出す": {
+                "file": "researcher.toml",
+                "text": 'approval_policy = "never"\nmodel_provider = "p"\n',
+                "want": [message.format("approval_policy / model_provider")],
+            },
+            "mcp_servers の表も出す": {
+                "file": "reviewer.toml",
+                "text": '[mcp_servers.docs]\ncommand = "x"\n',
+                "want": [message.format("mcp_servers")],
+            },
+            "model の設定は出さない": {
+                "file": "reviewer.toml",
+                "text": 'model = "m"\nmodel_reasoning_effort = "high"\n',
+                "want": [],
+            },
+            "developer_instructions の中の文字は読まない": {
+                "file": "reviewer.toml",
+                "text": 'developer_instructions = """\nsandbox_mode = "read-only"\n"""\n',
+                "want": [],
+            },
+        }
+        for tn, tc in testCases.items():
+            with self.subTest(tn), tempfile.TemporaryDirectory() as tmp:
+                base = Path(tmp)
+                write(base, f".codex/agents/{tc['file']}", tc["text"])
+                self.assertEqual([f.message for f in scan(base).findings], tc["want"])
+
+
 class MainTest(unittest.TestCase):
     def test_exit_codes(self) -> None:
         testCases = {

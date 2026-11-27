@@ -94,6 +94,8 @@ Birgitta Böckeler 氏は、ハーネスの部品を2つの軸で分ける
 ## 確かめること
 
 部品のうち、決定的に確かめられる誤りを出す
+部品の数だけでは、組み合わせの穴は見えない
+たとえばレビュー役のサブエージェントがファイルを書けると、確かめる役が自分で直してしまい、作る役と確かめる役が分かれない
 
 | 出すもの | 根拠 |
 |---|---|
@@ -104,6 +106,8 @@ Birgitta Böckeler 氏は、ハーネスの部品を2つの軸で分ける
 | skill のディレクトリに、`SKILL.md` の無い項目がある | skill は `<名前>/SKILL.md` の形でないと読まれない |
 | プロジェクトか local の設定の `defaultMode` が `auto` / `bypassPermissions` | この2つは利用者の設定などでしか効かない |
 | `disableAllHooks` が true / JSON として読めない設定 | |
+| レビュー役のサブエージェント（`.claude/agents/*.md`）が、Edit / Write / NotebookEdit を使える | Claude Code は `tools` が無いとすべての道具を受け継ぐ。`disallowedTools` は `tools` より先に外し、指定子の付いた項目（`Edit(src/**)`）も道具ごと外す。綴りの違うキー（`allowed-tools` など）は黙って無視されるので、`tools` が無いのと同じに読む |
+| Codex の custom agent のファイル（`.codex/agents/*.toml`）の `sandbox_mode` / `approval_policy` / `model_provider` / `mcp_servers` | Codex の説明では、これらは custom agent のファイルでは効かず、親のセッションの設定を受け継ぐ。レビュー役に `sandbox_mode = "read-only"` と書いても、読み取り専用にならない |
 
 ## 出力
 
@@ -177,7 +181,7 @@ python3 -m unittest discover -s tools/harness-inventory
 ```
 
 fixture は合成のリポジトリとホームで、実在の組織や人の情報と、本物の鍵は含まない
-24件のテストが Python 3.9.6と3.15.0で通り、ruff check と ruff format で確かめた
+27件のテストが Python 3.9.6と3.15.0で通り、ruff check と ruff format で確かめた
 
 次のように実装を壊すと、テストが落ちることも確かめた
 壊した実装は、リポジトリの外の複製で試した
@@ -201,6 +205,16 @@ fixture は合成のリポジトリとホームで、実在の組織や人の情
 | config.toml の複数行の配列を読み飛ばさない | config.toml |
 | `.rules` のコメントの行を読む | execpolicy |
 | `SKILL.md` の無い項目も skill に数える | fixture の2x2 / SKILL.md の無い項目 |
+| `tools` の無いレビュー役を書けないと見る | 書けるレビュー役 |
+| `disallowedTools` を読まない | 書けるレビュー役 |
+| `Edit(src/**)` の指定子を外さずに道具の名前と比べる | 書けるレビュー役 |
+| YAML のブロックの配列 / 1行の配列を読まない | 書けるレビュー役 |
+| frontmatter の終わりの `---` で止まらない | 書けるレビュー役 |
+| レビュー役でないサブエージェントも点検する | 書けるレビュー役 |
+| ディレクトリや切れたリンクのサブエージェントも読む | 読めないサブエージェント |
+| custom agent の効かないキーから `sandbox_mode` を外す | custom agent の効かないキー |
+| custom agent のファイルを config.toml と同じ読み方でなく、行の正規表現で読む | custom agent の効かないキー |
+| `mcp_servers` の表を見ない | custom agent の効かないキー |
 
 ## 限界
 
@@ -209,13 +223,18 @@ fixture は合成のリポジトリとホームで、実在の組織や人の情
 - plugin の中の hook と skill、managed の設定、`~/.claude.json` のプロジェクトごとの MCP サーバー、Codex の profile ごとの設定、メモリのディレクトリは読まない
 - config.toml は、最上位の1行の値と表の見出しだけを読む。値の中の括弧の数で複数行の配列を飛ばすので、文字列の中に括弧があると読み違える
 - CI の起動の条件と中身は、YAML を解かずに行の形で読む。`npm run lint` のように別のファイルを通して linter を呼ぶ CI は、「名前が出ない」になる
-- レビュー役のサブエージェントは名前の語だけで決める
+- レビュー役のサブエージェントは名前の語だけで決める。2x2 の数と書く道具の点検を合わせるため、description は読まない。`eval` のような語は、レビューでない役の名前にも入る
+- Bash と MCP の道具は、書く道具に数えない。Bash でもファイルは書けるが、テストを流すレビュー役には要ることが多い
+- `permissionMode: plan` は、書けない設定として扱わない。親のセッションが bypassPermissions / acceptEdits / auto のとき、サブエージェントの permissionMode は無視される
+- サブエージェントの frontmatter は YAML を解かずに、最上位のキーの1行の値とブロックの配列だけを読む。値の後のコメント（`Edit # 理由`）と、複数行にまたがる `[ ]` の配列は読み違え、書ける道具を見落とす
+- Codex のレビュー役が書けるかは、親のセッションの sandbox で決まり、ファイルからは分からない。ファイルに書いた効かないキーだけを出す
 
 ## 確かめていないこと
 
 - 名前が出る規則が、実際にその sensor で止まる規則かの正しさ。正解を付けたデータで、適合率と再現率を測っていない
 - Codex の `approvals_reviewer` の値の一覧。手元の設定の `auto_review` だけを見た
 - Gemini CLI の設定（`.gemini/settings.json`）は読まない
+- custom agent のファイルの `sandbox_mode` などが効かないことは、Codex の説明の文（2026-11-27に読んだ）で確かめた。Codex を動かしては確かめていない
 - このリポジトリと手元の利用者の設定で試した。ほかの形のリポジトリでの動きは確かめていない
 
 ## 参照資料
@@ -224,4 +243,6 @@ fixture は合成のリポジトリとホームで、実在の組織や人の情
 - [Claude Code の hooks](https://code.claude.com/docs/en/hooks)
 - [Claude Code の permissions](https://code.claude.com/docs/en/permissions)
 - [Claude Code のメモリと `.claude/rules/`](https://code.claude.com/docs/en/memory)
+- [Claude Code のサブエージェント](https://code.claude.com/docs/en/sub-agents)
+- [Codex のサブエージェント](https://learn.chatgpt.com/docs/agent-configuration/subagents)（`developers.openai.com/codex/subagents` から転送される）
 - [AGENTS.md](https://agents.md/)

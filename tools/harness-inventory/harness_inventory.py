@@ -147,6 +147,8 @@ REVIEWER_TOKENS = {
     "evaluator",
     "qa",
 }
+WRITE_TOOLS = ("Edit", "Write", "NotebookEdit")
+CODEX_PARENT_KEYS = ("sandbox_mode", "approval_policy", "model_provider", "mcp_servers")
 
 LINTER_CONFIGS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("golangci-lint", re.compile(r"^\.golangci\.(?:ya?ml|toml|json)$")),
@@ -187,6 +189,8 @@ _VAR = re.compile(r"^(?:\$\{?([A-Za-z_][A-Za-z0-9_]*)(?:[:-][^}]*)?\}?|~)")
 _NPX = re.compile(
     r"(?<![A-Za-z0-9_-])npx\s+(?:(?:-y|--yes)\s+)?(@?[A-Za-z0-9_./-]+(?:@[^\s]+)?)"
 )
+_FRONTMATTER_KEY = re.compile(r"^([A-Za-z][A-Za-z0-9_-]*)\s*:\s*(.*)$")
+_YAML_ITEM = re.compile(r"^\s*-\s+(.*)$")
 _EXACT_MATCHER = re.compile(r"^[A-Za-z0-9_\-, |]+$")
 _NOT_IN_TOOL_NAME = re.compile(r"[\s\"'=&!<>]")
 _PERMISSION = re.compile(r"^([A-Za-z0-9_]+)(?:\((.*)\))?$")
@@ -470,7 +474,15 @@ class Scanner:
             reviewers, others = [], []
             for agent in sorted(path.glob(pattern)):
                 tokens = set(re.split(r"[-_.\s]+", agent.stem.lower()))
-                (reviewers if tokens & REVIEWER_TOKENS else others).append(agent.stem)
+                reviewer = bool(tokens & REVIEWER_TOKENS)
+                (reviewers if reviewer else others).append(agent.stem)
+                if not agent.is_file():
+                    continue
+                text = agent.read_text(encoding="utf-8", errors="replace")
+                if agent.suffix == ".toml":
+                    self.check_codex_agent(agent, text)
+                elif reviewer:
+                    self.check_reviewer_tools(agent, text)
             self.inv.add(
                 CONTEXT,
                 GUIDE,
@@ -487,6 +499,36 @@ class Scanner:
                 self.show(path),
                 len(reviewers),
                 note=" / ".join(reviewers),
+            )
+
+    def check_reviewer_tools(self, path: Path, text: str) -> None:
+        fields = read_frontmatter(text)
+        tools = fields.get("tools")
+        denied = {tool_name(t) for t in fields.get("disallowedTools") or []}
+        allowed = set(WRITE_TOOLS) if tools is None else {tool_name(t) for t in tools}
+        writable = [t for t in WRITE_TOOLS if t in allowed and t not in denied]
+        if writable:
+            how = (
+                "tools の指定がなく、すべての道具を受け継ぐ"
+                if tools is None
+                else "tools に書いてある"
+            )
+            self.finding(
+                path,
+                f"レビュー役のサブエージェントが {' / '.join(writable)} でファイルを書ける（{how}）",
+            )
+
+    def check_codex_agent(self, path: Path, text: str) -> None:
+        top, tables = read_toml(text)
+        keys = [
+            key
+            for key in CODEX_PARENT_KEYS
+            if key in top or any(table[:1] == [key] for table in tables)
+        ]
+        if keys:
+            self.finding(
+                path,
+                f"custom agent のファイルの {' / '.join(keys)} は効かず、親のセッションの設定を受け継ぐ",
             )
 
     def scan_claude_settings(self, path: Path) -> None:
@@ -931,6 +973,40 @@ def permission_keys(entry: str) -> list[str]:
     if not spec or set(spec) <= set("*/."):
         return []
     return name_keys(spec)
+
+
+def read_frontmatter(text: str) -> dict[str, list[str] | None]:
+    """frontmatter の最上位のキーの値を、カンマ区切りか YAML の配列として読む"""
+    lines = text.splitlines()
+    if not lines or lines[0].strip() != "---":
+        return {}
+    fields: dict[str, list[str] | None] = {}
+    block = ""
+    for line in lines[1:]:
+        if line.strip() == "---":
+            break
+        item = _YAML_ITEM.match(line)
+        if block and item:
+            fields[block] = (fields[block] or []) + split_list(item.group(1))
+            continue
+        block = ""
+        match = _FRONTMATTER_KEY.match(line)
+        if not match:
+            continue
+        key, value = match.group(1), match.group(2).strip()
+        fields[key] = split_list(value) if value else None
+        if not value:
+            block = key
+    return fields
+
+
+def split_list(value: str) -> list[str]:
+    entries = (e.strip().strip("\"'") for e in value.strip("[]").split(","))
+    return [e for e in entries if e]
+
+
+def tool_name(entry: str) -> str:
+    return entry.split("(", 1)[0].strip()
 
 
 def read_toml(text: str) -> tuple[dict[str, str], list[list[str]]]:
