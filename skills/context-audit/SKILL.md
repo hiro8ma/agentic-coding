@@ -31,6 +31,7 @@ description: プロジェクトのエージェント向け指示、Skill、接�
 
 SkillやPluginの探索、導入状態、呼び出し方針、実行環境を調べる場合は、[配置と呼び出し設定の確認](references/skill-deployment.md)を読む
 参照先、設定、有効な一覧を根拠として示し、実際の呼び出しを観測していなければ未確認とする
+Skillや指示ファイルにデータの定義やクエリが入っているかを調べる場合は、[共有のデータ定義の置き場所の確認](references/shared-definitions.md)を読む
 
 ### 2. レイヤーごとに分類する
 
@@ -59,6 +60,7 @@ SkillやPluginの探索、導入状態、呼び出し方針、実行環境を調
 - **Invocation mismatch** は、自動選択 / 明示呼び出し限定 / 無効化の混同
 - **Metadata duplication** は、有効な探索先でSkillが重複して初期一覧を消費する状態
 - **Unverified package** は、参照先 / 依存関係 / 副作用 / 再配布条件の未確認
+- **Embedded data definition** は、テーブルや列の意味 / 指標の計算式 / 集計の罠 / 検証済みクエリがSkillや指示ファイルに直接ある状態や、同じ指標の定義が複数のSkillで重複または食い違う状態
 
 ### 4. 改善案を出す
 
