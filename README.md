@@ -41,6 +41,7 @@ Skill は Markdown とディレクトリだけで構成するため、同じ Ski
   - `codex-connections-and-schedules.md` — AppsとMCPの権限、実行面、ローカルとクラウドの定期タスク
   - `design-skills.md` — frontend-design / theme-factory / canvas-design と転用できる設計哲学
   - `subagents.md` — サブエージェントのパターン
+  - [claude-projects.md](docs/claude-projects.md) — Claude の Projects でクラウドのスレッドに届くリポジトリの設定と届かない設定、ほかの並列の機能との使い分け、費用と制約
   - `coding-agent-github-actions.md` — CI でのコーディングエージェント運用
   - `pr-review-bot-workflow.md` — PR レビュー bot
   - `security.md` — セキュリティガイドライン
