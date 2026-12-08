@@ -118,8 +118,8 @@ python3 tools/trace-check/trace_check.py ~/.claude/projects ~/.codex/sessions --
 | 種類 | 記録 | 読むところ |
 |---|---|---|
 | 依頼 | `response_item` で `payload.type` が `message`、`payload.role` が `user` | `input_text` のブロック |
-| 編集 | `custom_tool_call` か `function_call` で `name` が `apply_patch` | なし |
-| 編集 | シェルのコマンドが `apply_patch` か `applypatch` で始まるか、`&&` の後に続く（`cd x && apply_patch`） | なし |
+| 編集 | `custom_tool_call` か `function_call` で `name` が `apply_patch` | `input`（`function_call` は `arguments.input`）の patch の、編集したファイルのパスの行 |
+| 編集 | シェルのコマンドが `apply_patch` か `applypatch` で始まるか、`&&` の後に続く（`cd x && apply_patch`） | コマンドの文字列の、編集したファイルのパスの行 |
 | シェル | `function_call` で `name` が `exec_command` | `arguments.cmd`（文字列） |
 | シェル | `function_call` で `name` が `shell_command` | `arguments.command`（文字列） |
 | シェル | `function_call` で `name` が `shell` か `container.exec` | `arguments.command`（配列） |
@@ -387,9 +387,12 @@ fixture とテストの記録は架空の内容で、日本語と英語の両方
   - Claude Code の Bash の `sed -i` や `cat > file`、Codex のシェルの `apply_patch` 以外の書き込みは、編集に数えない
 - Codex の code mode は、JavaScript を文字列として読むだけ
   - `tools["apply_patch"](...)` のような書き方、関数に包んだ呼び出し、`tools` を別の名前に入れた呼び出しは読まない
-  - コメントの中の `tools.apply_patch(` も、呼び出しに数える
+  - コメントや文字列の中の `tools.apply_patch(` も、呼び出しに数える
   - `if` で呼ばれなかった呼び出しも、書いてあれば数える
+  - `tools.exec_command(` 以外のシェルの道具（`tools.shell_command(` など）は読まない
   - `exec_command` の結果を出力に書かなかったスクリプトは、終了コードが分からない
+  - `cmd` の値を編集の前に変数に入れ、編集の後にその変数で検証を流すと、検証なしで終えたに数える。編集の後の文に検証のコマンドの文字列が無いため
+  - 1回の `exec` の中では、どの `tools.apply_patch(` も `input` の全体のパスを持つ。同じ `exec` でコードを直し、検証し、文書を直すと、文書の編集もコードのパスを持つので、`--edit-pattern` を渡しても検証なしで終えたに数える
 - 検証はシェルのコマンドだけで見る
   - MCP の道具や、Claude Code の Bash 以外の道具で流した検証は数えない
 - 1つのターンは、人の次の依頼までを指す
