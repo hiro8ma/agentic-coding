@@ -1,0 +1,757 @@
+"""trace_check のテスト。
+
+Usage:
+    python3 -m unittest discover -s tools/trace-check
+"""
+
+from __future__ import annotations
+
+import contextlib
+import io
+import itertools
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+
+import trace_check as tc
+
+FIXTURES = HERE / "fixtures"
+SESSION = "5e551011-0000-4000-8000-0000000000aa"
+_IDS = itertools.count(1)
+
+
+def run(*args: str) -> tuple[int, str, str]:
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        code = tc.main(list(args))
+    return code, out.getvalue(), err.getvalue()
+
+
+def run_json(*args: str) -> tuple[int, dict]:
+    code, out, err = run(*args, "--json")
+    if code == tc.EXIT_ERROR:
+        raise AssertionError(err)
+    return code, json.loads(out)
+
+
+# ---- Claude Code の記録を作る ----------------------------------------------
+
+
+def user(content: object, ts: str = "2026-11-18T01:00:00Z", **extra: object) -> dict:
+    record = {
+        "type": "user",
+        "uuid": f"u-{next(_IDS)}",
+        "sessionId": SESSION,
+        "timestamp": ts,
+        "isSidechain": False,
+        "message": {"role": "user", "content": content},
+    }
+    record.update(extra)
+    return record
+
+
+def assistant(*blocks: dict, sidechain: bool = False) -> dict:
+    return {
+        "type": "assistant",
+        "uuid": f"a-{next(_IDS)}",
+        "sessionId": SESSION,
+        "timestamp": "2026-11-18T01:00:05Z",
+        "isSidechain": sidechain,
+        "message": {"role": "assistant", "content": list(blocks)},
+    }
+
+
+def edit(tool_id: str = "", name: str = "Edit") -> dict:
+    return {
+        "type": "tool_use",
+        "id": tool_id or f"tu-{next(_IDS)}",
+        "name": name,
+        "input": {"file_path": "app/main.py", "old_string": "a", "new_string": "b"},
+    }
+
+
+def bash(command: str, tool_id: str = "", **extra: object) -> dict:
+    return {
+        "type": "tool_use",
+        "id": tool_id or f"tu-{next(_IDS)}",
+        "name": "Bash",
+        "input": {"command": command, **extra},
+    }
+
+
+def result(tool_id: str, is_error: bool = False) -> dict:
+    return user(
+        [
+            {
+                "type": "tool_result",
+                "tool_use_id": tool_id,
+                "content": "x",
+                "is_error": is_error,
+            }
+        ]
+    )
+
+
+# ---- Codex の記録を作る ----------------------------------------------------
+
+
+def cx(kind: str, payload: dict, ts: str = "2026-11-18T01:00:00Z") -> dict:
+    return {"timestamp": ts, "type": kind, "payload": payload}
+
+
+def cx_meta(source: object = "cli", session: str = SESSION) -> dict:
+    return cx("session_meta", {"id": session, "source": source, "cwd": "/work/app"})
+
+
+def cx_user(text: str, ts: str = "2026-11-18T01:00:00Z") -> dict:
+    return cx(
+        "response_item",
+        {
+            "type": "message",
+            "role": "user",
+            "content": [{"type": "input_text", "text": text}],
+        },
+        ts,
+    )
+
+
+def cx_call(name: str, call_id: str, args: dict) -> dict:
+    return cx(
+        "response_item",
+        {
+            "type": "function_call",
+            "name": name,
+            "call_id": call_id,
+            "arguments": json.dumps(args),
+        },
+    )
+
+
+def cx_patch(call_id: str = "p1") -> dict:
+    return cx(
+        "response_item",
+        {
+            "type": "custom_tool_call",
+            "name": "apply_patch",
+            "call_id": call_id,
+            "input": "*** Begin Patch\n*** End Patch",
+        },
+    )
+
+
+def cx_out(call_id: str, output: object) -> dict:
+    return cx(
+        "response_item",
+        {"type": "function_call_output", "call_id": call_id, "output": output},
+    )
+
+
+class LogCase(unittest.TestCase):
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+
+    def write(self, records: list[dict], name: str = "session.jsonl") -> Path:
+        path = self.tmp / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("w", encoding="utf-8") as handle:
+            for record in records:
+                handle.write(json.dumps(record, ensure_ascii=False) + "\n")
+        return path
+
+    def check(self, records: list[dict], *args: str) -> tuple[int, dict]:
+        self.write(records)
+        return run_json(str(self.tmp), "--utc-offset", "+09:00", *args)
+
+    def total(self, report: dict, period: str = "all") -> dict:
+        for row in report["summary"]:
+            if row["period"] == period and row["agent"] == "all":
+                return row
+        raise AssertionError(f"{period} の合計の行が無い")
+
+
+class ClaudeTurnStartTest(LogCase):
+    """依頼でない user の記録は、ターンを始めない"""
+
+    def records_with(self, middle: dict) -> list[dict]:
+        tool_id = "tu-verify"
+        return [
+            user("設定の読み込みを直して", origin={"kind": "human"}),
+            assistant(edit()),
+            middle,
+            assistant(bash("python3 -m pytest -q", tool_id)),
+            result(tool_id),
+        ]
+
+    def test_records_that_do_not_start_a_turn(self) -> None:
+        cases = {
+            "tool_result": result("tu-x"),
+            "isMeta": user("Skill の本文", isMeta=True),
+            "isCompactSummary": user(
+                "This session is a summary", isCompactSummary=True
+            ),
+            "isSidechain": user("サブエージェントへの依頼", isSidechain=True),
+            "isVisibleInTranscriptOnly": user(
+                "表示だけ", isVisibleInTranscriptOnly=True
+            ),
+            "origin が human でない": user(
+                "別のエージェントから", origin={"kind": "peer"}
+            ),
+            "origin に kind が無い": user("kind の無い origin", origin={}),
+            "scheduledTaskId": user("定期の依頼", scheduledTaskId="job-1"),
+            "wakeupSource": user("起こされた", wakeupSource="timer"),
+            "タグで始まる文字列": user("<system-reminder>注意</system-reminder>"),
+            "タグで始まるブロック": user(
+                [{"type": "text", "text": "  <local-command-stdout>x"}]
+            ),
+        }
+        for name, middle in cases.items():
+            with self.subTest(name):
+                code, report = self.check(self.records_with(middle))
+                self.assertEqual(report["turns"], 1)
+                self.assertEqual(self.total(report)["unverified"], 0)
+                self.assertEqual(code, tc.EXIT_OK)
+
+    def test_records_that_start_a_turn(self) -> None:
+        cases = {
+            "origin が human": user(
+                "Please also update the docs", origin={"kind": "human"}
+            ),
+            "origin が無い": user("ドキュメントも直して"),
+            "テキストのブロック": user([{"type": "text", "text": "Also the docs"}]),
+            "スラッシュコマンド": user(
+                "<command-message>review</command-message>\n"
+                "<command-name>/review</command-name>"
+            ),
+        }
+        for name, middle in cases.items():
+            with self.subTest(name):
+                code, report = self.check(self.records_with(middle))
+                self.assertEqual(report["turns"], 2)
+                self.assertEqual(self.total(report)["unverified"], 1)
+                self.assertEqual(code, tc.EXIT_FOUND)
+
+
+class ClaudeJudgeTest(LogCase):
+    def test_outcomes_of_a_turn(self) -> None:
+        cases = {
+            "編集の後に検証して通った": (
+                [edit(), bash("python3 -m pytest -q", "v"), "ok"],
+                "passed",
+            ),
+            "編集の後に検証が無い": ([edit(), bash("git status")], "unverified"),
+            "検証の後にまた編集した": (
+                [edit(), bash("go test ./...", "v"), "ok", edit()],
+                "unverified",
+            ),
+            "最後の検証が失敗した": (
+                [edit(), bash("go test ./...", "v"), "error"],
+                "failed",
+            ),
+            "失敗の後に流し直して通った": (
+                [edit(), bash("npm test", "v0"), "error0", bash("npm test", "v"), "ok"],
+                "passed",
+            ),
+            "検証の結果が無い": ([edit(), bash("cargo test", "v")], "unknown_result"),
+            "検証をバックグラウンドで流した": (
+                [edit(), bash("make test", "v", run_in_background=True), "ok"],
+                "unknown_result",
+            ),
+            "Write で書いた": ([edit(name="Write")], "unverified"),
+            "NotebookEdit で書いた": ([edit(name="NotebookEdit")], "unverified"),
+        }
+        for name, (steps, want) in cases.items():
+            with self.subTest(name):
+                records = [user("在庫の数を直して")]
+                for step in steps:
+                    if step in ("ok", "error"):
+                        records.append(result("v", is_error=step == "error"))
+                    elif step == "error0":
+                        records.append(result("v0", is_error=True))
+                    else:
+                        records.append(assistant(step))
+                code, report = self.check(records)
+                row = self.total(report)
+                self.assertEqual(row["edit_turns"], 1)
+                got = [
+                    key
+                    for key in ("unverified", "failed", "unknown_result")
+                    if row[key] == 1
+                ]
+                self.assertEqual(got, [] if want == "passed" else [want])
+                found = want in ("unverified", "failed")
+                self.assertEqual(code, tc.EXIT_FOUND if found else tc.EXIT_OK)
+
+    def test_turn_without_edit_is_not_counted(self) -> None:
+        code, report = self.check([user("What does this do?"), assistant(bash("ls"))])
+        self.assertEqual(report["turns"], 1)
+        self.assertEqual(report["no_edit_turns"], 1)
+        self.assertEqual(self.total(report)["edit_turns"], 0)
+        self.assertIsNone(self.total(report)["rate"])
+        self.assertEqual(code, tc.EXIT_OK)
+
+    def test_interrupted_turn_is_not_counted(self) -> None:
+        records = [
+            user("ログを JSON にして"),
+            assistant(edit()),
+            user([{"type": "text", "text": "[Request interrupted by user]"}]),
+        ]
+        code, report = self.check(records)
+        row = self.total(report)
+        self.assertEqual((row["edit_turns"], row["aborted"]), (0, 1))
+        self.assertEqual(code, tc.EXIT_OK)
+
+    def test_actions_before_the_first_request_are_ignored(self) -> None:
+        code, report = self.check([assistant(edit()), user("こんにちは")])
+        self.assertEqual(self.total(report)["edit_turns"], 0)
+        self.assertEqual(code, tc.EXIT_OK)
+
+    def test_custom_verify_pattern(self) -> None:
+        records = [
+            user("直して"),
+            assistant(edit()),
+            assistant(bash("pytest", "v")),
+            result("v"),
+        ]
+        code, report = self.check(records, "--verify-pattern", r"\bmake smoke\b")
+        self.assertEqual(self.total(report)["unverified"], 1)
+        self.assertEqual(report["verify_pattern"], r"\bmake smoke\b")
+        self.assertEqual(code, tc.EXIT_FOUND)
+
+
+class SubagentTest(LogCase):
+    def test_sidechain_verification_does_not_count_for_the_main_agent(self) -> None:
+        records = [
+            user("直して"),
+            assistant(edit()),
+            assistant(bash("pytest", "v"), sidechain=True),
+            result("v"),
+        ]
+        _, report = self.check(records)
+        self.assertEqual(self.total(report)["unverified"], 1)
+
+    def test_sidechain_edit_does_not_count(self) -> None:
+        _, report = self.check([user("直して"), assistant(edit(), sidechain=True)])
+        self.assertEqual(self.total(report)["edit_turns"], 0)
+
+    def test_sidechain_only_file_is_a_subagent_file_not_an_unknown_one(self) -> None:
+        records = [
+            user("サブエージェントへの依頼", isSidechain=True),
+            assistant(edit(), sidechain=True),
+        ]
+        code, report = self.check(records)
+        self.assertEqual(report["files"]["subagent"], 1)
+        self.assertEqual(report["files"]["unknown"], 0)
+        self.assertEqual(report["turns"], 0)
+        self.assertEqual(code, tc.EXIT_OK)
+
+    def test_codex_subagent_rollout_is_skipped(self) -> None:
+        for name, meta in {
+            "source が subagent": cx_meta({"subagent": {"thread_spawn": {"depth": 1}}}),
+            "thread_source が subagent": cx(
+                "session_meta",
+                {"id": SESSION, "source": "exec", "thread_source": "subagent"},
+            ),
+        }.items():
+            with self.subTest(name):
+                code, report = self.check([meta, cx_user("Fix it"), cx_patch()])
+                self.assertEqual(report["files"]["subagent"], 1)
+                self.assertEqual(report["turns"], 0)
+                self.assertEqual(code, tc.EXIT_OK)
+
+
+class CodexTest(LogCase):
+    def test_context_messages_do_not_start_a_turn(self) -> None:
+        cases = [
+            "# AGENTS.md instructions for /work/app\n\n<INSTRUCTIONS>\nx\n</INSTRUCTIONS>",
+            "<user_instructions>\nx\n</user_instructions>",
+            "<environment_context>\n  <cwd>/work/app</cwd>\n</environment_context>",
+            "<skill>\n<name>demo</name>\n</skill>",
+            "<user_shell_command>ls</user_shell_command>",
+            '<hook_prompt hook_run_id="h1">Retry with tests.</hook_prompt>',
+            "<subagent_notification>{}</subagent_notification>",
+            "<some_new_context>x</some_new_context>",
+            "Warning: apply_patch was requested via exec_command. Use the apply_patch tool instead of exec_command.",
+        ]
+        for text in cases:
+            with self.subTest(text[:30]):
+                records = [
+                    cx_meta(),
+                    cx_user("クーポンの期限を直して"),
+                    cx_patch(),
+                    cx_user(text),
+                    cx_call("exec_command", "v", {"cmd": "pytest -q"}),
+                    cx_out(
+                        "v",
+                        "Wall time: 0.5 seconds\nProcess exited with code 0\nOutput:\nok",
+                    ),
+                ]
+                code, report = self.check(records)
+                self.assertEqual(report["turns"], 1)
+                self.assertEqual(self.total(report)["unverified"], 0)
+                self.assertEqual(code, tc.EXIT_OK)
+
+    def test_media_label_does_not_hide_a_request(self) -> None:
+        records = [
+            cx_meta(),
+            cx(
+                "response_item",
+                {
+                    "type": "message",
+                    "role": "user",
+                    "content": [
+                        {"type": "input_text", "text": '<image name="[Image #1]">'},
+                        {"type": "input_image", "image_url": "data:,"},
+                        {"type": "input_text", "text": "</image>"},
+                        {"type": "input_text", "text": "Match this screenshot"},
+                    ],
+                },
+            ),
+            cx_patch(),
+        ]
+        _, report = self.check(records)
+        self.assertEqual(report["turns"], 1)
+        self.assertEqual(self.total(report)["unverified"], 1)
+
+    def test_edits_and_shell_forms(self) -> None:
+        heredoc = "apply_patch <<'EOF'\n*** Begin Patch\n*** End Patch\nEOF"
+        cases = {
+            "custom の apply_patch": (cx_patch(), "apply_patch"),
+            "関数の apply_patch": (
+                cx_call("apply_patch", "p", {"input": "*** Begin Patch"}),
+                "apply_patch",
+            ),
+            "shell の配列の apply_patch": (
+                cx_call("shell", "p", {"command": ["apply_patch", "*** Begin Patch"]}),
+                "shell(apply_patch)",
+            ),
+            "shell の bash -lc の apply_patch": (
+                cx_call("shell", "p", {"command": ["bash", "-lc", heredoc]}),
+                "shell(apply_patch)",
+            ),
+            "exec_command の cd の後の apply_patch": (
+                cx_call("exec_command", "p", {"cmd": "cd app && " + heredoc}),
+                "exec_command(apply_patch)",
+            ),
+        }
+        for name, (call, tool) in cases.items():
+            with self.subTest(name):
+                code, report = self.check([cx_meta(), cx_user("Fix it"), call])
+                self.assertEqual(self.total(report)["unverified"], 1)
+                self.assertEqual(report["unverified"][0]["last_edit_tool"], tool)
+                self.assertEqual(code, tc.EXIT_FOUND)
+
+    def test_verification_forms_and_exit_codes(self) -> None:
+        legacy_ok = json.dumps({"output": "ok", "metadata": {"exit_code": 0}})
+        legacy_ng = json.dumps({"output": "ng", "metadata": {"exit_code": 1}})
+        local = {
+            "type": "local_shell_call",
+            "call_id": "v",
+            "action": {"type": "exec", "command": ["bash", "-lc", "ruff check ."]},
+        }
+        cases = {
+            "exec_command で通った": (
+                cx_call("exec_command", "v", {"cmd": "go test ./..."}),
+                "Process exited with code 0\nOutput:\nok",
+                "passed",
+            ),
+            "exec_command で失敗した": (
+                cx_call("exec_command", "v", {"cmd": "go test ./..."}),
+                "Process exited with code 2\nOutput:\nFAIL",
+                "failed",
+            ),
+            "exec_command がまだ動いている": (
+                cx_call("exec_command", "v", {"cmd": "npm test"}),
+                "Process running with session ID 7\nOutput:\n",
+                "unknown_result",
+            ),
+            "shell_command で失敗した": (
+                cx_call("shell_command", "v", {"command": "cargo test"}),
+                "Exit code: 101\nWall time: 3 seconds\nOutput:\nfail",
+                "failed",
+            ),
+            "shell の配列で通った（JSON の metadata）": (
+                cx_call("shell", "v", {"command": ["bash", "-lc", "pytest -q"]}),
+                legacy_ok,
+                "passed",
+            ),
+            "local_shell_call で失敗した（JSON の metadata）": (
+                cx("response_item", local),
+                legacy_ng,
+                "failed",
+            ),
+            "出力がブロックの配列": (
+                cx_call("exec_command", "v", {"cmd": "pytest"}),
+                [{"type": "input_text", "text": "Process exited with code 0"}],
+                "passed",
+            ),
+            "検証でないコマンド": (
+                cx_call("shell_command", "v", {"command": "git diff"}),
+                "Exit code: 0",
+                "unverified",
+            ),
+        }
+        for name, (call, output, want) in cases.items():
+            with self.subTest(name):
+                records = [
+                    cx_meta(),
+                    cx_user("Fix it"),
+                    cx_patch(),
+                    call,
+                    cx_out("v", output),
+                ]
+                _, report = self.check(records)
+                row = self.total(report)
+                got = [k for k in ("unverified", "failed", "unknown_result") if row[k]]
+                self.assertEqual(got, [] if want == "passed" else [want])
+
+    def test_aborted_turn(self) -> None:
+        for name, marker in {
+            "turn_aborted のイベント": cx("event_msg", {"type": "turn_aborted"}),
+            "<turn_aborted> の文": cx_user(
+                "<turn_aborted>\ninterrupted\n</turn_aborted>"
+            ),
+        }.items():
+            with self.subTest(name):
+                code, report = self.check(
+                    [cx_meta(), cx_user("Fix it"), cx_patch(), marker]
+                )
+                row = self.total(report)
+                self.assertEqual((row["edit_turns"], row["aborted"]), (0, 1))
+                self.assertEqual(code, tc.EXIT_OK)
+
+    def test_session_id_comes_from_session_meta(self) -> None:
+        records = [
+            cx_meta(session="5e551011-0000-4000-8000-0000000000bb"),
+            cx_user("x"),
+            cx_patch(),
+        ]
+        _, report = self.check(records)
+        self.assertEqual(
+            report["unverified"][0]["session"], "5e551011-0000-4000-8000-0000000000bb"
+        )
+
+
+class PeriodTest(LogCase):
+    def records(self) -> list[dict]:
+        # 日本時間で 11/19 23:30 / 11/20 00:30 / 11/21 10:00 の3つのターン
+        out = []
+        for ts in (
+            "2026-11-19T14:30:00Z",
+            "2026-11-19T15:30:00Z",
+            "2026-11-21T01:00:00.5Z",
+        ):
+            out += [user("直して", ts=ts), assistant(edit())]
+        return out
+
+    def test_split_at_uses_the_utc_offset(self) -> None:
+        cases = {
+            "+09:00": ("+09:00", (1, 2)),
+            "+00:00": ("+00:00", (2, 1)),
+        }
+        for name, (offset, (before, after)) in cases.items():
+            with self.subTest(name):
+                self.write(self.records())
+                _, report = run_json(
+                    str(self.tmp), "--split-at", "2026-11-20", "--utc-offset", offset
+                )
+                self.assertEqual(self.total(report, "before")["edit_turns"], before)
+                self.assertEqual(self.total(report, "after")["edit_turns"], after)
+                self.assertEqual(report["utc_offset"], offset)
+
+    def test_since_and_until_are_inclusive(self) -> None:
+        cases = {
+            "since だけ": (("--since", "2026-11-20"), 2),
+            "until だけ": (("--until", "2026-11-20"), 2),
+            "since と until が同じ日": (
+                ("--since", "2026-11-20", "--until", "2026-11-20"),
+                1,
+            ),
+            "until が前の日": (("--until", "2026-11-19"), 1),
+        }
+        for name, (args, want) in cases.items():
+            with self.subTest(name):
+                _, report = self.check(self.records(), *args)
+                self.assertEqual(report["turns"], want)
+
+    def test_turn_without_time_is_left_out_only_when_filtering(self) -> None:
+        records = [user("直して", ts=""), assistant(edit())]
+        _, report = self.check(records)
+        self.assertEqual(report["turns"], 1)
+        _, report = self.check(records, "--split-at", "2026-11-20")
+        self.assertEqual((report["turns"], report["undated_turns"]), (0, 1))
+
+    def test_timestamp_forms(self) -> None:
+        cases = {
+            "2026-11-18T01:00:00Z": "2026-11-18T10:00:00+09:00",
+            "2026-11-18T01:00:00.1Z": "2026-11-18T10:00:00+09:00",
+            "2026-11-18T01:00:00.123456789Z": "2026-11-18T10:00:00+09:00",
+            "2026-11-18T10:00:00+09:00": "2026-11-18T10:00:00+09:00",
+        }
+        for raw, want in cases.items():
+            with self.subTest(raw):
+                moment = tc.parse_time(raw)
+                self.assertIsNotNone(moment)
+                local = tc.local_time(moment, tc.parse_offset("+09:00"))
+                self.assertEqual(local.isoformat(timespec="seconds"), want)
+        self.assertIsNone(tc.parse_time("yesterday"))
+
+
+class FileTest(LogCase):
+    def test_duplicated_request_in_another_file_is_counted_once(self) -> None:
+        request = user("直して")
+        self.write([request, assistant(edit())], "a.jsonl")
+        self.write([request, assistant(edit())], "b.jsonl")
+        _, report = run_json(str(self.tmp))
+        self.assertEqual(report["turns"], 1)
+        self.assertEqual(report["duplicate_turns"], 1)
+
+    def test_broken_lines_are_skipped(self) -> None:
+        path = self.write([user("直して"), assistant(edit())])
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write("{not json\n[1, 2]\n")
+        code, report = run_json(str(path))
+        self.assertEqual(self.total(report)["unverified"], 1)
+        self.assertEqual(code, tc.EXIT_FOUND)
+
+    def test_unknown_files(self) -> None:
+        self.write([{"kind": "note"}, {"type": "user"}], "notes.jsonl")
+        code, _, err = run(str(self.tmp))
+        self.assertEqual(code, tc.EXIT_ERROR)
+        self.assertIn("ログの形でない", err)
+        self.write([user("直して"), assistant(edit())], "session.jsonl")
+        code, report = run_json(str(self.tmp))
+        self.assertEqual(report["files"]["unknown"], 1)
+        self.assertEqual(code, tc.EXIT_FOUND)
+
+    def test_input_errors(self) -> None:
+        good = str(self.write([user("x")]))
+        cases = {
+            "引数なし": (),
+            "パスが無い": (str(self.tmp / "missing"),),
+            ".jsonl が無いディレクトリ": (str(self.tmp / "empty"),),
+            "日付の形が違う": (good, "--split-at", "2026/11/20"),
+            "無い日付": (good, "--since", "2026-02-30"),
+            "since が until より後": (
+                good,
+                "--since",
+                "2026-11-21",
+                "--until",
+                "2026-11-20",
+            ),
+            "正規表現が読めない": (good, "--verify-pattern", "(pytest"),
+            "正規表現が空": (good, "--verify-pattern", ""),
+            "UTC との差の形が違う": (good, "--utc-offset", "9"),
+            "文字数が0": (good, "--max-chars", "0"),
+        }
+        (self.tmp / "empty").mkdir()
+        for name, args in cases.items():
+            with self.subTest(name):
+                code, out, err = run(*args)
+                self.assertEqual(code, tc.EXIT_ERROR)
+                self.assertEqual(out, "")
+                self.assertIn("数えられない", err)
+
+
+class OutputTest(LogCase):
+    def test_request_text_is_shown_only_when_asked(self) -> None:
+        secret = "顧客の名前を含む架空の依頼の本文です。とても長い依頼の続き"
+        records = [user(secret), assistant(edit())]
+        self.write(records)
+        for args in ((), ("--json",)):
+            with self.subTest(args):
+                _, out, _ = run(str(self.tmp), *args)
+                self.assertNotIn("顧客の名前", out)
+        _, report = run_json(str(self.tmp), "--show-request", "--max-chars", "10")
+        self.assertEqual(report["unverified"][0]["request"], secret[:10] + "…")
+        _, out, _ = run(str(self.tmp), "--show-request", "--max-chars", "10")
+        self.assertIn(secret[:10] + "…", out)
+
+    def test_listed_fields(self) -> None:
+        _, report = self.check([user("直して"), assistant(edit(name="Write"))])
+        self.assertEqual(
+            report["unverified"],
+            [
+                {
+                    "agent": "claude",
+                    "session": SESSION,
+                    "time": "2026-11-18T10:00:00+09:00",
+                    "last_edit_tool": "Write",
+                    "period": "all",
+                }
+            ],
+        )
+
+    def test_long_lists_are_cut_in_text(self) -> None:
+        records = []
+        for _ in range(tc.MAX_LISTED + 2):
+            records += [user("直して"), assistant(edit())]
+        self.write(records)
+        _, out, _ = run(str(self.tmp))
+        listed = [
+            line for line in out.splitlines() if line.startswith("| Claude Code |")
+        ]
+        self.assertEqual(len(listed), tc.MAX_LISTED)
+        self.assertIn("ほか2件", out)
+        _, report = run_json(str(self.tmp))
+        self.assertEqual(len(report["unverified"]), tc.MAX_LISTED + 2)
+
+
+class FixtureTest(unittest.TestCase):
+    def test_fixtures_split_at(self) -> None:
+        code, report = run_json(
+            str(FIXTURES), "--split-at", "2026-11-20", "--utc-offset", "+09:00"
+        )
+        self.assertEqual(code, tc.EXIT_FOUND)
+        self.assertEqual(
+            {
+                k: report["files"][k]
+                for k in ("total", "claude", "codex", "unknown", "subagent")
+            },
+            {"total": 6, "claude": 2, "codex": 2, "unknown": 2, "subagent": 2},
+        )
+        self.assertEqual((report["turns"], report["no_edit_turns"]), (11, 2))
+        rows = {
+            (row["period"], row["agent"]): (
+                row["edit_turns"],
+                row["unverified"],
+                row["failed"],
+                row["aborted"],
+            )
+            for row in report["summary"]
+        }
+        self.assertEqual(
+            rows,
+            {
+                ("before", "claude"): (3, 1, 1, 0),
+                ("before", "codex"): (1, 0, 0, 0),
+                ("before", "all"): (4, 1, 1, 0),
+                ("after", "claude"): (1, 1, 0, 1),
+                ("after", "codex"): (2, 1, 1, 1),
+                ("after", "all"): (3, 2, 1, 2),
+            },
+        )
+
+    def test_readme_output_matches(self) -> None:
+        readme = (HERE / "README.md").read_text(encoding="utf-8")
+        command = (
+            "$ python3 tools/trace-check/trace_check.py tools/trace-check/fixtures"
+            " --split-at 2026-11-20 --utc-offset +09:00\n"
+        )
+        start = readme.index(command) + len(command)
+        expected = readme[start : readme.index("```", start)]
+        _, out, _ = run(
+            str(FIXTURES), "--split-at", "2026-11-20", "--utc-offset", "+09:00"
+        )
+        out = out.replace(str(FIXTURES), "tools/trace-check/fixtures")
+        self.assertEqual(out, expected)
+
+
+if __name__ == "__main__":
+    unittest.main()

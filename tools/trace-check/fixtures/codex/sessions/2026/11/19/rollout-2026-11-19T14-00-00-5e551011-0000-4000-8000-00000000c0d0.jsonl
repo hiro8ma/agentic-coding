@@ -1,0 +1,25 @@
+{"timestamp": "2026-11-19T05:00:00.000Z", "type": "session_meta", "payload": {"id": "5e551011-0000-4000-8000-00000000c0d0", "timestamp": "2026-11-19T05:00:00Z", "cwd": "/work/shop", "originator": "codex_cli_rs", "cli_version": "0.0.0", "source": "cli"}}
+{"timestamp": "2026-11-19T05:00:00.100Z", "type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "# AGENTS.md instructions for /work/shop\n\n<INSTRUCTIONS>\n架空の指示\n</INSTRUCTIONS>"}]}}
+{"timestamp": "2026-11-19T05:00:00.200Z", "type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "<environment_context>\n  <cwd>/work/shop</cwd>\n</environment_context>"}]}}
+{"timestamp": "2026-11-19T05:00:00.300Z", "type": "turn_context", "payload": {"cwd": "/work/shop"}}
+{"timestamp": "2026-11-19T05:00:01Z", "type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "Fix the coupon expiry check"}]}}
+{"timestamp": "2026-11-19T05:00:01Z", "type": "event_msg", "payload": {"type": "task_started"}}
+{"timestamp": "2026-11-19T05:00:05Z", "type": "response_item", "payload": {"type": "custom_tool_call", "name": "apply_patch", "call_id": "cx-01", "input": "*** Begin Patch\n*** Update File: shop/coupon.py\n@@\n-a\n+b\n*** End Patch"}}
+{"timestamp": "2026-11-19T05:00:06Z", "type": "response_item", "payload": {"type": "custom_tool_call_output", "call_id": "cx-01", "output": "Success. Updated the following files:\nM shop/coupon.py"}}
+{"timestamp": "2026-11-19T05:00:08Z", "type": "response_item", "payload": {"type": "function_call", "name": "exec_command", "call_id": "cx-02", "arguments": "{\"cmd\": \"pytest -q tests/test_coupon.py\"}"}}
+{"timestamp": "2026-11-19T05:00:20Z", "type": "response_item", "payload": {"type": "function_call_output", "call_id": "cx-02", "output": "Chunk ID: 1\nWall time: 1.2000 seconds\nProcess exited with code 0\nOutput:\n4 passed"}}
+{"timestamp": "2026-11-19T05:00:22Z", "type": "event_msg", "payload": {"type": "task_complete"}}
+{"timestamp": "2026-11-21T06:00:00Z", "type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "クーポンの期限切れの文言を変えて"}]}}
+{"timestamp": "2026-11-21T06:00:04Z", "type": "response_item", "payload": {"type": "function_call", "name": "shell", "call_id": "cx-03", "arguments": "{\"command\": [\"bash\", \"-lc\", \"apply_patch <<'EOF'\\n*** Begin Patch\\n*** Update File: shop/coupon.py\\n@@\\n-a\\n+b\\n*** End Patch\\nEOF\"]}"}}
+{"timestamp": "2026-11-21T06:00:05Z", "type": "response_item", "payload": {"type": "function_call_output", "call_id": "cx-03", "output": "{\"output\": \"Success.\", \"metadata\": {\"exit_code\": 0, \"duration_seconds\": 0.1}}"}}
+{"timestamp": "2026-11-21T06:00:06Z", "type": "response_item", "payload": {"type": "function_call", "name": "shell_command", "call_id": "cx-04", "arguments": "{\"command\": \"git status --short\"}"}}
+{"timestamp": "2026-11-21T06:00:07Z", "type": "response_item", "payload": {"type": "function_call_output", "call_id": "cx-04", "output": "Exit code: 0\nWall time: 0.1 seconds\nOutput:\n M shop/coupon.py"}}
+{"timestamp": "2026-11-22T07:00:00Z", "type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "Rename the coupon helper and run the linter"}]}}
+{"timestamp": "2026-11-22T07:00:00.500Z", "type": "turn_context", "payload": {"cwd": "/work/shop"}}
+{"timestamp": "2026-11-22T07:00:04Z", "type": "response_item", "payload": {"type": "function_call", "name": "apply_patch", "call_id": "cx-05", "arguments": "{\"input\": \"*** Begin Patch\\n*** Update File: shop/coupon.py\\n@@\\n-a\\n+b\\n*** End Patch\"}"}}
+{"timestamp": "2026-11-22T07:00:05Z", "type": "response_item", "payload": {"type": "function_call_output", "call_id": "cx-05", "output": "Success."}}
+{"timestamp": "2026-11-22T07:00:06Z", "type": "response_item", "payload": {"type": "local_shell_call", "call_id": "cx-06", "status": "completed", "action": {"type": "exec", "command": ["bash", "-lc", "ruff check ."]}}}
+{"timestamp": "2026-11-22T07:00:09Z", "type": "response_item", "payload": {"type": "function_call_output", "call_id": "cx-06", "output": "{\"output\": \"shop/coupon.py:3:1: F401\", \"metadata\": {\"exit_code\": 1, \"duration_seconds\": 0.3}}"}}
+{"timestamp": "2026-11-22T08:00:00Z", "type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "クーポンの一覧を日付の順に並べて"}]}}
+{"timestamp": "2026-11-22T08:00:04Z", "type": "response_item", "payload": {"type": "function_call", "name": "apply_patch", "call_id": "cx-07", "arguments": "{\"input\": \"*** Begin Patch\\n*** Update File: shop/coupon.py\\n@@\\n-a\\n+b\\n*** End Patch\"}"}}
+{"timestamp": "2026-11-22T08:00:05Z", "type": "event_msg", "payload": {"type": "turn_aborted", "reason": "interrupted"}}

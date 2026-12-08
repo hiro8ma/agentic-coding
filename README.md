@@ -68,6 +68,8 @@ Skill は Markdown とディレクトリだけで構成するため、同じ Ski
   - [mobile-rebuild/acceptance-contract.md](templates/mobile-rebuild/acceptance-contract.md) — 1機能の再構築で残す動作、比較方法、受け入れの証拠
   - [mobile-rebuild/platform-port.md](templates/mobile-rebuild/platform-port.md) — 移植元の仕様抽出、参考実装、共通ロジックとOS固有UIの比較
   - `github-actions/` `github-issue/` — Issue から提案書の PR を作るワークフロー（Codex 版 / Claude Code 版）、プロンプト、Issue の雛形
+- **tools/** — エージェントの作業を決まった規則で確かめる CLI
+  - [trace-check/](tools/trace-check/) — セッションのログから、編集したのに最後の編集の後に検証のコマンドを流さずに終えたターンを数え、日付の前後で率を並べる
 - **.claude/** — Claude Code の設定と言語別ガイドライン
   - `commands/` — カスタムスラッシュコマンド
   - `skills/` — Claude Code の Skill
