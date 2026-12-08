@@ -701,6 +701,7 @@ class DiscoveryTest(unittest.TestCase):
                     tmp,
                 ],
                 "--test-level に = がない": ["--test-level", "tests/unit/*", tmp],
+                "--test-level の PATTERN が空": ["--test-level", "=unit", tmp],
                 "--test-level が絶対のパス": [
                     "--test-level",
                     str(Path(tmp) / "tests" / "*") + "=unit",
