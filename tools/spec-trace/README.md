@@ -2,6 +2,7 @@
 
 仕様のファイルに書いた規則の ID と、その ID に触れるテストを結ぶ
 テストのない規則と、どの仕様にもない ID への参照を出す
+仕様とテストのパスにレベル（単体 / 結合 / 総合）を付けると、期待するレベルのテストが触れていない規則も出す
 ID で結ぶだけで、テストが規則を確かめているかは見ない
 判定は決まった規則で行い、LLM は使わない
 Python 3.9以降の標準ライブラリだけで動く
@@ -143,11 +144,108 @@ ID で結ぶだけで、テストが規則を確かめているかは見ない
 
 | 終了コード | 意味 |
 |---|---|
-| 0 | テストのない規則も、どの仕様にもない参照もない。`--report-only` を付けたときも0 |
-| 1 | どちらかがある |
-| 2 | ROOT がディレクトリでない / `--spec` のパスが無い / `--tests` が絶対のパス / `--prefix` の形が違う |
+| 0 | テストのない規則も、どの仕様にもない参照も、期待するレベルのテストがない規則もない。`--report-only` を付けたときも0 |
+| 1 | どれかがある |
+| 2 | ROOT がディレクトリでない / `--spec` のパスが無い / `--tests` が絶対のパス / `--prefix` の形が違う / `--spec-level` か `--test-level` の形が違う / `--spec-level` のレベルに当たる `--test-level` が無い |
 
 複数の場所で定義された ID は出すが、終了コードには含めない
+期待するレベルのテストがない規則は、`--spec-level` を渡したときだけ出る
+
+## テストのレベル
+
+上の出力は、どのテストが ID に触れても、規則とテストが結べていると数える
+要求の規則を単体テストだけが指していても、結べていると数える
+V字モデルでは、要件定義を総合テストで、基本設計を結合テストで、詳細設計を単体テストで確かめる
+
+`--spec-level` で仕様のファイルに期待するレベルを、`--test-level` でテストのファイルにレベルを付けると、規則ごとに、期待するレベルのテストが ID に触れているかを見る
+
+```bash
+python3 tools/spec-trace/spec_trace.py \
+  --spec-level 'specs/requirements.md=system' \
+  --spec-level 'specs/basic-design.md=integration' \
+  --spec-level 'specs/detailed-design.md=unit' \
+  --test-level 'tests/unit/*=unit' \
+  --test-level 'tests/integration/*=integration' \
+  --test-level 'tests/e2e/*=system'
+```
+
+- 形は `PATTERN=LEVEL`。LEVEL は `unit`（単体）/ `integration`（結合）/ `system`（総合）のどれか
+- PATTERN は、ROOT からの相対のパスに Python の fnmatch で当てる
+  - `*` は `/` もまたぐ。`tests/unit/*` は `tests/unit/cart/test_a.py` にも当たる
+  - `--tests` の glob では `*` は `/` をまたがないので、読み方が違う
+  - ファイル名で分けてもよい（`*_integration_test.go=integration`）
+- 1つのファイルに複数のパターンが当たるときは、先に渡したものを使う
+- `--test-level` はテストを分けるだけで、読むテストを増やさない。`*.e2e.ts` のように既定の形でないテストは `--tests` でも渡す
+- 仕様の側をファイルの場所で分けるのは、接頭辞が層ではなく機能を表すため（`[GIFT-1]` / `[COUPON-1]`）
+  - 接頭辞で渡すと、作業を足すたびに引数が要り、渡し忘れた規則は検査されないまま終了コード0になる
+  - `.steering/*/requirements.md=system` なら、作業ごとの要求をまとめて渡せる
+
+`fixtures/levels` に流した出力は次のとおり
+引数を付けなければ、4件とも結べていると数え、終了コード0を返す
+
+```text
+$ python3 tools/spec-trace/spec_trace.py \
+  --spec-level 'specs/requirements.md=system' \
+  --spec-level 'specs/basic-design.md=integration' \
+  --spec-level 'specs/detailed-design.md=unit' \
+  --test-level 'tests/unit/*=unit' \
+  --test-level 'tests/integration/*=integration' \
+  --test-level 'tests/e2e/*=system' \
+  tools/spec-trace/fixtures/levels
+# spec-trace
+
+ルート tools/spec-trace/fixtures/levels
+読んだ仕様3件 / テスト3件
+規則4件のうち、テストが ID で参照する規則4件（100.0%）
+テストのない規則0件
+期待するレベルのテストがない規則1件
+どの仕様にもない ID への参照0件
+複数の場所で定義された ID 0件
+期待するレベルの決まらない規則0件
+レベルの決まらないテスト0件
+
+ID で結ぶだけで、テストが規則を確かめているかは見ない
+テストのレベルはパスで決め、テストの中身は見ない
+
+## レベルごとの集計
+
+| レベル | 期待する規則 | そのレベルのテストが触れる規則 | テストのファイル |
+|---|---|---|---|
+| unit | 1 | 1 | 1 |
+| integration | 1 | 1 | 1 |
+| system | 2 | 1 | 1 |
+
+## 規則とテスト
+
+| ID | 仕様 | 規則 | レベル | テスト |
+|---|---|---|---|---|
+| API-1 | specs/basic-design.md:5 | 注文を確定する API は、在庫を引き当てられなければ409を返し、注文を作らな… | integration | tests/integration/test_order_api.py:12（integration） |
+| CALC-1 | specs/detailed-design.md:5 | 税込の合計は、税抜の合計に1.1を掛け、1円未満を切り捨てる | unit | tests/unit/test_pricing.py:12（unit） |
+| REQ-1 | specs/requirements.md:5 | 税込の合計が5,000円以上の注文は、送料0円で確定できる | system | tests/unit/test_pricing.py:16（unit） |
+| REQ-2 | specs/requirements.md:6 | 在庫のない商品は、カートに入れられない | system | tests/e2e/checkout.spec.ts:3（system） |
+
+## 期待するレベルのテストがない規則
+
+- REQ-1 specs/requirements.md:5「税込の合計が5,000円以上の注文は、送料0円で確定できる」期待するレベルは system、触れるテストは tests/unit/test_pricing.py:16（unit）
+```
+
+- 期待するレベルのテストがない規則は、テストは ID に触れるが、期待するレベルのテストが1つも触れない規則
+  - 別のレベルのテストか、レベルの決まらないテストだけが触れる規則が入る
+  - どのテストも触れない規則は、今までどおりテストのない規則にだけ数える
+- `--spec-level` のどのパターンにも当たらない仕様の規則は、期待するレベルの決まらない規則に数え、レベルを見ない
+- 件数は、テストのない規則と同じく ID の数
+- 期待するレベルの決まらない規則と、レベルの決まらないテストの件数も出す。パターンを打ち間違えると、ここが増える
+- `--test-level` だけを渡すと、テストのレベルと集計を出し、期待するレベルのテストがない規則は出さない
+- `--spec-level` と `--test-level` のどちらも渡さなければ、出力も終了コードも今までと同じ
+
+`--json` では、`--spec-level` か `--test-level` を渡したときだけ、次のキーを足す
+
+| キー | 中身 |
+|---|---|
+| `summary` の中 | `untested_at_level`（期待するレベルのテストがない規則の ID の数）/ `unleveled_rules`（期待するレベルの決まらない規則の ID の数）/ `unleveled_tests`（レベルの決まらないテストのファイルの数） |
+| `levels` | 使ったレベルごとの `rules`（期待する規則の ID の数）/ `tested`（そのレベルのテストが触れる規則の ID の数）/ `test_files` |
+| `rules[].level` / `rules[].tests[].level` | 期待するレベルと、テストのレベル。決まらなければ null |
+| `untested_at_level` | 期待するレベルのテストがない規則の定義。`rules` の要素と同じ形 |
 
 ## 使う
 
@@ -157,6 +255,7 @@ python3 tools/spec-trace/spec_trace.py --json . > trace.json
 python3 tools/spec-trace/spec_trace.py --spec docs/rules.md --tests 'tests/**/*.py'
 python3 tools/spec-trace/spec_trace.py --prefix FR
 python3 tools/spec-trace/spec_trace.py --report-only
+python3 tools/spec-trace/spec_trace.py --spec-level '.steering/*/requirements.md=system' --test-level 'e2e/*=system'
 ```
 
 | 引数 | 動き |
@@ -165,6 +264,8 @@ python3 tools/spec-trace/spec_trace.py --report-only
 | `--spec PATH` | 読む仕様のファイルかディレクトリ。ROOT からの相対。何度でも付けられる |
 | `--tests GLOB` | 読むテストの glob。ROOT からの相対。何度でも付けられる |
 | `--prefix NAME` | ID の接頭辞として扱う名前。角括弧のない形も仕様から読み、定義が無くてもテストで探す。SpecKit の `- **FR-001**: ...` は `--prefix FR` で読む |
+| `--spec-level PATTERN=LEVEL` | 仕様のファイルのパスのパターンと、そこに書いた規則に期待するテストのレベル。何度でも付けられる |
+| `--test-level PATTERN=LEVEL` | テストのファイルのパスのパターンと、そのテストのレベル。何度でも付けられる |
 | `--json` | JSON で出す |
 | `--report-only` | 見つけても終了コード0を返す |
 
@@ -191,7 +292,7 @@ python3 -m unittest discover -s tools/spec-trace
 ```
 
 fixture は架空の店のリポジトリで、実在の組織や人の情報は含まない
-18件のテスト（42件のサブテスト）が Python 3.9.6と3.15.0で通り、ruff check と ruff format で確かめた
+25件のテスト（55件のサブテスト）が Python 3.9.6と3.15.0で通り、ruff check と ruff format で確かめた
 
 `fixtures/` には `__init__.py` を置かない
 fixture のテスト（`fixtures/shop/test_shipping.py`）は discover に拾われず、この道具のテストの中から読み込み、正しい実装と変異の両方に対して流す
@@ -220,6 +321,23 @@ fixture のテスト（`fixtures/shop/test_shipping.py`）は discover に拾わ
 | `--spec` を付けても既定の場所を読む | `--spec` と `--tests` |
 | fixture の見分けるテストの入力を、税抜10,000円にする | 変異を見分けるテスト |
 | fixture の税込の1円未満を、四捨五入にする | fixture の計算 / 変異を見分けるテスト |
+| 期待するレベルを見ず、どのテストが触れても数える | levels の fixture / レベルの Markdown / 指摘の範囲（レベルの決まらないテストだけ / 先に渡したパターン） |
+| レベルの決まらないテストを、期待するレベルに数える | 指摘の範囲（レベルの決まらないテストだけ） |
+| どのテストも触れない規則も、期待するレベルのテストがない規則に入れる | 指摘の範囲（テストのない規則） |
+| 期待するレベルの決まらない規則も見る | 指摘の範囲（レベルの決まらない規則）/ レベルの決まらない件数 / `--test-level` だけ |
+| 後に渡したパターンを優先する | 指摘の範囲（先に渡したパターン） |
+| `*` が `/` をまたがない | 指摘の範囲（`*` は `/` をまたぐ） |
+| 期待するレベルのテストがない規則を、終了コードに含めない | levels の fixture / レベルの Markdown |
+| レベルの引数が無くても、レベルのキーを出す | 引数が無いときのキー / shop と drift の fixture |
+| 3つ以外のレベルを受け付ける | 入力の誤り（3つのどれでもない） |
+| `--spec-level` のレベルに当たる `--test-level` が無くても通す | 入力の誤り（当たる `--test-level` がない） |
+| 絶対のパスのパターンを受け付ける | 入力の誤り（`--test-level` が絶対のパス） |
+| 仕様にテストのパターンを当てる | levels の fixture / レベルの Markdown / 指摘の範囲 / レベルの決まらない件数 |
+| 集計で、どのレベルのテストが触れても数える | levels の fixture / レベルの Markdown |
+| レベルの決まらない規則の件数を、決まった規則で数える | levels の fixture / レベルの決まらない件数 / `--test-level` だけ |
+| レベルの決まらないテストの件数を、決まったテストで数える | levels の fixture / レベルの決まらない件数 / `--test-level` だけ |
+| Markdown に、期待するレベルのテストがない規則の節を出さない | レベルの Markdown |
+| Markdown のテストの欄に、テストのレベルを付けない | レベルの Markdown |
 
 ## 限界
 
@@ -273,6 +391,16 @@ AssertionError: False is not true : 税込5,000円は送料無料
 - 道具には、Python の mutmut、JavaScript と TypeScript の StrykerJS などがある
 - spec-trace は ID の結び目を見て、変異テストはテストの中身を見る。2つを合わせて使う
 
+### レベルを付けても、テストが規則をそのレベルで確かめているとは限らない
+
+- テストのレベルは、ファイルのパスだけで決める
+  - `tests/e2e/` のテストが、実際に画面や API の入口から通しているかは見ない。部品を1つだけ呼ぶテストでも、`tests/e2e/` に置けば総合テストに数える
+- 期待するレベルのテストが ID に触れても、上の税抜10,000円のテストのように、規則を押さえていないことがある。レベルが合っていることと、テストが規則を確かめていることは別
+- 1つのテストのファイルは、1つのレベルにしか数えない。単体と結合のテストを1つのファイルに混ぜると、片方に寄せて数える
+- 1つの規則に期待するレベルは1つ。要求の規則を総合テストと結合テストの両方で確かめているかは見ない
+- 仕様の側も、ファイルの場所でレベルを決める。要求のファイルに計算の細かい規則を書くと、総合テストを期待する
+  - 単体テストで確かめたい規則は、詳細設計のファイルに移すか、`--spec-level` のパターンを分ける
+
 ### そのほか
 
 - ID の参照は語の一致で見る
@@ -298,6 +426,8 @@ AssertionError: False is not true : 税込5,000円は送料無料
   - 取りこぼしの件数は数えていない
 - SpecKit の `specs/` の実物での動き。`--prefix FR` で `- **FR-001**: ...` を読むことは、テストの例で確かめた
 - `fixtures/drift` の Go と TypeScript のテストは読むだけで、流していない
+- `fixtures/levels` のテストも読むだけで、流していない。中で読み込む `shop` のモジュールは無い
+- レベルを付けて、実在のリポジトリで走らせたことはない。パターンの書きやすさと、期待するレベルのテストがない規則の件数は見ていない
 
 ## 参照資料
 

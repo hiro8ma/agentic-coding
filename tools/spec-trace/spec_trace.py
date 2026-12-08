@@ -8,15 +8,19 @@ Usage:
     python3 spec_trace.py --tests 'src/**/*.py' ROOT # 読むテストを指定する
     python3 spec_trace.py --prefix FR ROOT           # 角括弧のない FR-001 も ID として読む
     python3 spec_trace.py --report-only ROOT         # 見つけても終了コード0
+    python3 spec_trace.py --spec-level 'specs/requirements.md=system' \\
+        --test-level 'tests/unit/*=unit' --test-level 'tests/e2e/*=system' ROOT
 
 仕様（既定は ROOT/specs/**/*.md と ROOT/.steering/*/requirements.md）の箇条書きと見出しの
 先頭にある ID（[SHIP-1] / AC-1 / AC1）を規則として読み、テストのファイルの中で同じ ID に
 触れる行を探す。
 テストのない規則と、どの仕様も定義していない ID への参照を出す。
+--spec-level と --test-level で仕様とテストのパスにレベル（unit / integration / system）を
+付けると、テストは触れるが、期待するレベルのテストが触れない規則も出す。
 ID で結ぶだけで、テストが規則を確かめているかは見ない。
 
-終了コードは、テストのない規則もどの仕様にもない参照もなければ0、あれば1
-（--report-only なら0）、ROOT か --spec のパスを読めなければ2。
+終了コードは、テストのない規則も、どの仕様にもない参照も、期待するレベルのテストがない
+規則もなければ0、あれば1（--report-only なら0）、引数の誤りは2。
 Python 3.9以降の標準ライブラリだけで動く。
 """
 
@@ -57,6 +61,7 @@ SKIP_DIRS = frozenset(
         "testdata",
     }
 )
+LEVELS = ("unit", "integration", "system")
 TEXT_WIDTH = 40
 SNIPPET_WIDTH = 50
 
@@ -84,6 +89,7 @@ class Rule:
     line: int
     text: str
     tests: list[Location] = field(default_factory=list)
+    level: str | None = None
 
 
 def canonical(prefix: str, number: str) -> str:
@@ -247,13 +253,32 @@ def _read(path: Path) -> str:
     return path.read_text(encoding="utf-8", errors="replace")
 
 
+def parse_level(value: str) -> tuple[str, str] | None:
+    pattern, _, level = value.rpartition("=")
+    if not pattern or level not in LEVELS:
+        return None
+    return pattern, level
+
+
+def level_of(path: str, levels: list[tuple[str, str]]) -> str | None:
+    for pattern, level in levels:
+        if fnmatch.fnmatchcase(path, pattern):
+            return level
+    return None
+
+
 def build_report(
     root: Path,
     root_label: str,
     specs: list[str],
     tests: list[str],
     extra_prefixes: list[str],
+    spec_levels: list[tuple[str, str]] | None = None,
+    test_levels: list[tuple[str, str]] | None = None,
 ) -> dict:
+    spec_levels = spec_levels or []
+    test_levels = test_levels or []
+    leveled = bool(spec_levels or test_levels)
     bare = tuple(dict.fromkeys([*DEFAULT_BARE_PREFIXES, *extra_prefixes]))
     spec_files = find_spec_files(root, specs)
     spec_set = {p.resolve() for p in spec_files}
@@ -277,6 +302,31 @@ def build_report(
         by_id.setdefault(rule_id, []).append(location)
     for rule in rules:
         rule.tests = by_id.get(rule.id, [])
+        rule.level = level_of(rule.file, spec_levels)
+
+    test_names = [_display(root, p) for p in test_files]
+    file_level = {name: level_of(name, test_levels) for name in test_names}
+
+    def touched_at_level(rule: Rule) -> bool:
+        return any(file_level[t.file] == rule.level for t in rule.tests)
+
+    def test_entry(location: Location) -> dict:
+        entry: dict = {"file": location.file, "line": location.line}
+        if leveled:
+            entry["level"] = file_level[location.file]
+        return entry
+
+    def rule_entry(rule: Rule) -> dict:
+        entry: dict = {
+            "id": rule.id,
+            "file": rule.file,
+            "line": rule.line,
+            "text": rule.text,
+        }
+        if leveled:
+            entry["level"] = rule.level
+        entry["tests"] = [test_entry(t) for t in rule.tests]
+        return entry
 
     tested = sorted({rule.id for rule in rules if rule.tests})
     untested = [rule for rule in rules if not rule.tests]
@@ -297,10 +347,10 @@ def build_report(
         if len(found) > 1
     ]
 
-    return {
+    report = {
         "root": root_label,
         "spec_files": [_display(root, p) for p in spec_files],
-        "test_files": [_display(root, p) for p in test_files],
+        "test_files": test_names,
         "summary": {
             "rules": len(defined),
             "tested": len(tested),
@@ -309,16 +359,7 @@ def build_report(
             "stale": len(stale),
             "duplicated": len(duplicates),
         },
-        "rules": [
-            {
-                "id": rule.id,
-                "file": rule.file,
-                "line": rule.line,
-                "text": rule.text,
-                "tests": [{"file": t.file, "line": t.line} for t in rule.tests],
-            }
-            for rule in rules
-        ],
+        "rules": [rule_entry(rule) for rule in rules],
         "untested": [
             {"id": rule.id, "file": rule.file, "line": rule.line, "text": rule.text}
             for rule in untested
@@ -326,6 +367,41 @@ def build_report(
         "stale": stale,
         "duplicates": duplicates,
     }
+    if not leveled:
+        return report
+
+    missed = [
+        rule
+        for rule in rules
+        if rule.level is not None and rule.tests and not touched_at_level(rule)
+    ]
+    used = {level for _, level in [*spec_levels, *test_levels]}
+    report["summary"].update(
+        {
+            "untested_at_level": len({rule.id for rule in missed}),
+            "unleveled_rules": len({rule.id for rule in rules if rule.level is None}),
+            "unleveled_tests": sum(1 for level in file_level.values() if level is None),
+        }
+    )
+    report["levels"] = {
+        level: {
+            "rules": len({rule.id for rule in rules if rule.level == level}),
+            "tested": len(
+                {
+                    rule.id
+                    for rule in rules
+                    if rule.level == level and touched_at_level(rule)
+                }
+            ),
+            "test_files": [
+                name for name, found in file_level.items() if found == level
+            ],
+        }
+        for level in LEVELS
+        if level in used
+    }
+    report["untested_at_level"] = [rule_entry(rule) for rule in missed]
+    return report
 
 
 def _truncate(text: str, width: int) -> str:
@@ -340,13 +416,19 @@ def _test_cell(tests: list[dict]) -> str:
     if not tests:
         return "なし"
     lines: dict[str, list[str]] = {}
+    levels: dict[str, str | None] = {}
     for test in tests:
         lines.setdefault(test["file"], []).append(str(test["line"]))
-    return " / ".join(f"{file}:{','.join(numbers)}" for file, numbers in lines.items())
+        levels[test["file"]] = test.get("level")
+    return " / ".join(
+        f"{file}:{','.join(numbers)}" + (f"（{levels[file]}）" if levels[file] else "")
+        for file, numbers in lines.items()
+    )
 
 
 def render_markdown(report: dict) -> str:
     summary = report["summary"]
+    leveled = "levels" in report
     out = [
         "# spec-trace",
         "",
@@ -362,25 +444,43 @@ def render_markdown(report: dict) -> str:
         )
     else:
         out.append("規則0件")
+    out.append(f"テストのない規則{summary['untested']}件")
+    if leveled:
+        out.append(f"期待するレベルのテストがない規則{summary['untested_at_level']}件")
     out += [
-        f"テストのない規則{summary['untested']}件",
         f"どの仕様にもない ID への参照{summary['stale']}件",
         f"複数の場所で定義された ID {summary['duplicated']}件",
-        "",
-        "ID で結ぶだけで、テストが規則を確かめているかは見ない",
     ]
-    if report["rules"]:
+    if leveled:
+        out += [
+            f"期待するレベルの決まらない規則{summary['unleveled_rules']}件",
+            f"レベルの決まらないテスト{summary['unleveled_tests']}件",
+        ]
+    out += ["", "ID で結ぶだけで、テストが規則を確かめているかは見ない"]
+    if leveled:
+        out.append("テストのレベルはパスで決め、テストの中身は見ない")
         out += [
             "",
-            "## 規則とテスト",
+            "## レベルごとの集計",
             "",
-            "| ID | 仕様 | 規則 | テスト |",
+            "| レベル | 期待する規則 | そのレベルのテストが触れる規則 | テストのファイル |",
             "|---|---|---|---|",
         ]
+        for level, counts in report["levels"].items():
+            out.append(
+                f"| {level} | {counts['rules']} | {counts['tested']} | {len(counts['test_files'])} |"
+            )
+    if report["rules"]:
+        out += ["", "## 規則とテスト", ""]
+        if leveled:
+            out += ["| ID | 仕様 | 規則 | レベル | テスト |", "|---|---|---|---|---|"]
+        else:
+            out += ["| ID | 仕様 | 規則 | テスト |", "|---|---|---|---|"]
         for rule in report["rules"]:
+            level = f" {rule['level'] or 'なし'} |" if leveled else ""
             out.append(
                 f"| {rule['id']} | {rule['file']}:{rule['line']} | "
-                f"{_cell(_truncate(rule['text'], TEXT_WIDTH))} | {_cell(_test_cell(rule['tests']))} |"
+                f"{_cell(_truncate(rule['text'], TEXT_WIDTH))} |{level} {_cell(_test_cell(rule['tests']))} |"
             )
     if report["untested"]:
         out += ["", "## テストのない規則", ""]
@@ -388,6 +488,14 @@ def render_markdown(report: dict) -> str:
             out.append(
                 f"- {rule['id']} {rule['file']}:{rule['line']}"
                 f"「{_truncate(rule['text'], TEXT_WIDTH)}」"
+            )
+    if report.get("untested_at_level"):
+        out += ["", "## 期待するレベルのテストがない規則", ""]
+        for rule in report["untested_at_level"]:
+            out.append(
+                f"- {rule['id']} {rule['file']}:{rule['line']}"
+                f"「{_truncate(rule['text'], TEXT_WIDTH)}」"
+                f"期待するレベルは {rule['level']}、触れるテストは {_test_cell(rule['tests'])}"
             )
     if report["stale"]:
         out += ["", "## どの仕様にもない ID への参照", ""]
@@ -429,6 +537,20 @@ def main(argv: list[str] | None = None) -> int:
         default=[],
         help="ID の接頭辞として扱う名前。角括弧のない形も仕様から読み、テストでも探す",
     )
+    parser.add_argument(
+        "--spec-level",
+        action="append",
+        default=[],
+        metavar="PATTERN=LEVEL",
+        help="仕様のファイルのパスの fnmatch のパターンと、そこに書いた規則に期待するテストのレベル（unit / integration / system）。何度でも付けられ、先に渡したものを優先する",
+    )
+    parser.add_argument(
+        "--test-level",
+        action="append",
+        default=[],
+        metavar="PATTERN=LEVEL",
+        help="テストのファイルのパスの fnmatch のパターンと、そのテストのレベル。何度でも付けられ、先に渡したものを優先する",
+    )
     parser.add_argument("--json", action="store_true", help="JSON で出す")
     parser.add_argument(
         "--report-only", action="store_true", help="見つけても終了コード0を返す"
@@ -459,15 +581,53 @@ def main(argv: list[str] | None = None) -> int:
             file=sys.stderr,
         )
         return 2
+    levels: dict[str, list[tuple[str, str]]] = {}
+    for option, values in (
+        ("--spec-level", args.spec_level),
+        ("--test-level", args.test_level),
+    ):
+        parsed = [parse_level(value) for value in values]
+        wrong = [
+            value
+            for value, pair in zip(values, parsed)
+            if pair is None or Path(pair[0]).is_absolute()
+        ]
+        if wrong:
+            print(
+                f"spec-trace: {option} は ROOT からの相対の PATTERN=LEVEL にし、"
+                f"LEVEL は {' / '.join(LEVELS)} のどれかにする: {', '.join(wrong)}",
+                file=sys.stderr,
+            )
+            return 2
+        levels[option] = [pair for pair in parsed if pair is not None]
+    unmatched = sorted(
+        {level for _, level in levels["--spec-level"]}
+        - {level for _, level in levels["--test-level"]}
+    )
+    if unmatched:
+        print(
+            f"spec-trace: --spec-level のレベルに当たる --test-level がない: {', '.join(unmatched)}",
+            file=sys.stderr,
+        )
+        return 2
 
-    report = build_report(root, args.root, args.spec, args.tests, args.prefix)
+    report = build_report(
+        root,
+        args.root,
+        args.spec,
+        args.tests,
+        args.prefix,
+        levels["--spec-level"],
+        levels["--test-level"],
+    )
     if args.json:
         print(json.dumps(report, ensure_ascii=False, indent=2))
     else:
         sys.stdout.write(render_markdown(report))
     if args.report_only:
         return 0
-    found = report["summary"]["untested"] or report["summary"]["stale"]
+    summary = report["summary"]
+    found = summary["untested"] or summary["stale"] or summary.get("untested_at_level")
     return 1 if found else 0
 
 

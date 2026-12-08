@@ -26,6 +26,21 @@ import spec_trace as st
 FIXTURES = HERE / "fixtures"
 SHOP = FIXTURES / "shop"
 DRIFT = FIXTURES / "drift"
+LEVELS = FIXTURES / "levels"
+LEVEL_ARGS = (
+    "--spec-level",
+    "specs/requirements.md=system",
+    "--spec-level",
+    "specs/basic-design.md=integration",
+    "--spec-level",
+    "specs/detailed-design.md=unit",
+    "--test-level",
+    "tests/unit/*=unit",
+    "--test-level",
+    "tests/integration/*=integration",
+    "--test-level",
+    "tests/e2e/*=system",
+)
 TEMPLATE = (
     HERE.parent.parent
     / "skills"
@@ -326,6 +341,220 @@ class FixtureReportTest(unittest.TestCase):
         code, _ = run("--report-only", str(DRIFT))
         self.assertEqual(code, 0)
 
+    def test_without_level_options_the_report_has_no_level_keys(self) -> None:
+        for fixture in (SHOP, DRIFT, LEVELS):
+            with self.subTest(fixture.name):
+                _, out = run("--json", "--report-only", str(fixture))
+                report = json.loads(out)
+                self.assertEqual(
+                    set(report),
+                    {
+                        "root",
+                        "spec_files",
+                        "test_files",
+                        "summary",
+                        "rules",
+                        "untested",
+                        "stale",
+                        "duplicates",
+                    },
+                )
+                self.assertEqual(
+                    set(report["summary"]),
+                    {"rules", "tested", "coverage", "untested", "stale", "duplicated"},
+                )
+                for rule in report["rules"]:
+                    self.assertEqual(set(rule), {"id", "file", "line", "text", "tests"})
+                    for test in rule["tests"]:
+                        self.assertEqual(set(test), {"file", "line"})
+                self.assertNotIn("レベル", run(str(fixture))[1])
+
+
+class LevelTest(unittest.TestCase):
+    def test_levels_fixture_without_levels_counts_every_rule_as_tested(self) -> None:
+        code, out = run("--json", str(LEVELS))
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out)["summary"]["coverage"], 1.0)
+
+    def test_levels_fixture_finds_a_requirement_tested_only_by_a_unit_test(
+        self,
+    ) -> None:
+        code, out = run("--json", *LEVEL_ARGS, str(LEVELS))
+        self.assertEqual(code, 1)
+        report = json.loads(out)
+        self.assertEqual(report["summary"]["coverage"], 1.0)
+        self.assertEqual(report["summary"]["untested"], 0)
+        self.assertEqual(report["summary"]["untested_at_level"], 1)
+        self.assertEqual(report["summary"]["unleveled_rules"], 0)
+        self.assertEqual(report["summary"]["unleveled_tests"], 0)
+        self.assertEqual(
+            report["levels"],
+            {
+                "unit": {
+                    "rules": 1,
+                    "tested": 1,
+                    "test_files": ["tests/unit/test_pricing.py"],
+                },
+                "integration": {
+                    "rules": 1,
+                    "tested": 1,
+                    "test_files": ["tests/integration/test_order_api.py"],
+                },
+                "system": {
+                    "rules": 2,
+                    "tested": 1,
+                    "test_files": ["tests/e2e/checkout.spec.ts"],
+                },
+            },
+        )
+        self.assertEqual(
+            report["untested_at_level"],
+            [
+                {
+                    "id": "REQ-1",
+                    "file": "specs/requirements.md",
+                    "line": 5,
+                    "text": "税込の合計が5,000円以上の注文は、送料0円で確定できる",
+                    "level": "system",
+                    "tests": [
+                        {
+                            "file": "tests/unit/test_pricing.py",
+                            "line": 16,
+                            "level": "unit",
+                        }
+                    ],
+                }
+            ],
+        )
+        self.assertEqual(
+            {rule["id"]: rule["level"] for rule in report["rules"]},
+            {
+                "API-1": "integration",
+                "CALC-1": "unit",
+                "REQ-1": "system",
+                "REQ-2": "system",
+            },
+        )
+
+    def test_levels_markdown(self) -> None:
+        code, out = run(*LEVEL_ARGS, str(LEVELS))
+        self.assertEqual(code, 1)
+        self.assertIn("期待するレベルのテストがない規則1件", out)
+        self.assertIn("| system | 2 | 1 | 1 |", out)
+        self.assertIn(
+            "| REQ-1 | specs/requirements.md:5 | 税込の合計が5,000円以上の注文は、送料0円で確定できる"
+            " | system | tests/unit/test_pricing.py:16（unit） |",
+            out,
+        )
+        self.assertIn(
+            "- REQ-1 specs/requirements.md:5「税込の合計が5,000円以上の注文は、送料0円で確定できる」"
+            "期待するレベルは system、触れるテストは tests/unit/test_pricing.py:16（unit）",
+            out,
+        )
+        self.assertEqual(run("--report-only", *LEVEL_ARGS, str(LEVELS))[0], 0)
+
+    def test_which_rules_lack_a_test_at_the_expected_level(self) -> None:
+        spec_levels = [("specs/req*", "system")]
+        test_levels = [
+            ("tests/e2e/smoke/*", "unit"),
+            ("tests/e2e/*", "system"),
+            ("tests/unit/*", "unit"),
+        ]
+        testCases = {
+            "テストのない規則は、テストのない規則にだけ数える": {
+                "files": {"specs/req.md": "- [REQ-1] x\n"},
+                "want_untested": ["REQ-1"],
+                "want_missed": [],
+            },
+            "レベルの決まらないテストだけが触れる規則は指摘する": {
+                "files": {"specs/req.md": "- [REQ-1] x\n", "test_misc.py": "# REQ-1\n"},
+                "want_untested": [],
+                "want_missed": ["REQ-1"],
+            },
+            "期待するレベルのテストが1つでも触れれば指摘しない": {
+                "files": {
+                    "specs/req.md": "- [REQ-1] x\n",
+                    "tests/unit/test_a.py": "# REQ-1\n",
+                    "tests/e2e/a.spec.ts": "// REQ-1\n",
+                },
+                "want_untested": [],
+                "want_missed": [],
+            },
+            "* は / をまたぐ": {
+                "files": {
+                    "specs/req.md": "- [REQ-1] x\n",
+                    "tests/e2e/cart/deep/a.spec.ts": "// REQ-1\n",
+                },
+                "want_untested": [],
+                "want_missed": [],
+            },
+            "先に渡したパターンを優先する": {
+                "files": {
+                    "specs/req.md": "- [REQ-1] x\n",
+                    "tests/e2e/smoke/a.spec.ts": "// REQ-1\n",
+                },
+                "want_untested": [],
+                "want_missed": ["REQ-1"],
+            },
+            "期待するレベルの決まらない規則は見ない": {
+                "files": {
+                    "specs/other.md": "- [OTHER-1] x\n",
+                    "tests/unit/test_a.py": "# OTHER-1\n",
+                },
+                "want_untested": [],
+                "want_missed": [],
+            },
+        }
+        for tn, tc in testCases.items():
+            with self.subTest(tn):
+                with tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    write_tree(root, tc["files"])
+                    report = st.build_report(
+                        root, ".", [], [], [], spec_levels, test_levels
+                    )
+                self.assertEqual(
+                    [r["id"] for r in report["untested"]], tc["want_untested"]
+                )
+                self.assertEqual(
+                    [r["id"] for r in report["untested_at_level"]], tc["want_missed"]
+                )
+
+    def test_unleveled_counts(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write_tree(
+                root,
+                {
+                    "specs/req.md": "- [REQ-1] x\n",
+                    "specs/other.md": "- [OTHER-1] x\n- [OTHER-2] y\n",
+                    "tests/unit/test_a.py": "# REQ-1 OTHER-1\n",
+                    "test_b.py": "# OTHER-2\n",
+                    "test_c.py": "# OTHER-2\n",
+                },
+            )
+            report = st.build_report(
+                root,
+                ".",
+                [],
+                [],
+                [],
+                [("specs/req.md", "unit")],
+                [("tests/unit/*", "unit")],
+            )
+        self.assertEqual(report["summary"]["unleveled_rules"], 2)
+        self.assertEqual(report["summary"]["unleveled_tests"], 2)
+        self.assertEqual(report["summary"]["untested_at_level"], 0)
+
+    def test_only_test_levels_adds_no_finding(self) -> None:
+        code, out = run("--json", "--test-level", "tests/unit/*=unit", str(LEVELS))
+        self.assertEqual(code, 0)
+        report = json.loads(out)
+        self.assertEqual(report["summary"]["untested_at_level"], 0)
+        self.assertEqual(report["summary"]["unleveled_rules"], 4)
+        self.assertEqual(report["summary"]["unleveled_tests"], 2)
+        self.assertEqual(list(report["levels"]), ["unit"])
+
 
 class MutantTest(unittest.TestCase):
     def test_arithmetic_of_the_fixture(self) -> None:
@@ -464,6 +693,26 @@ class DiscoveryTest(unittest.TestCase):
                 "--spec のパスがない": ["--spec", "missing.md", tmp],
                 "--tests が絶対のパス": ["--tests", str(Path(tmp) / "*.py"), tmp],
                 "--prefix が小文字": ["--prefix", "ac", tmp],
+                "レベルが3つのどれでもない": [
+                    "--spec-level",
+                    "specs/*=e2e",
+                    "--test-level",
+                    "tests/*=e2e",
+                    tmp,
+                ],
+                "--test-level に = がない": ["--test-level", "tests/unit/*", tmp],
+                "--test-level が絶対のパス": [
+                    "--test-level",
+                    str(Path(tmp) / "tests" / "*") + "=unit",
+                    tmp,
+                ],
+                "--spec-level のレベルに当たる --test-level がない": [
+                    "--spec-level",
+                    "specs/*=system",
+                    "--test-level",
+                    "tests/unit/*=unit",
+                    tmp,
+                ],
             }
             for tn, tc in testCases.items():
                 with self.subTest(tn):
