@@ -112,8 +112,10 @@ GitHub の CODEOWNERS と同じく、`.gitignore` の書き方の一部に従う
 | `**` | 区切りをまたぐ0文字以上（`**/` は0個のディレクトリにも当たる） | `.github/**/*.yml` |
 
 - ディレクトリに当たれば、その下のファイルすべてに当たる（`.claude` は `.claude/agents/x.md` に当たる）
-- 次は誤りとして終了コード2にする。書いたとおりに当たらないパターンを、黙って通さないため
-  - `!` で始まる否定、`[ ]` の文字の範囲、`\`（CODEOWNERS でも使えない）
+- 次は誤りとして終了コード2にする
+  - 書いたとおりに当たらないパターンを、黙って通さないため
+  - `!` で始まる否定と、`[ ]` の文字の範囲（CODEOWNERS でも使えない）
+  - `\`
   - 前後の空白、空のパターン、`.` と `..` の区切り、`a//b` のような空の区切り
 
 ## 数え方
@@ -126,13 +128,15 @@ GitHub の CODEOWNERS と同じく、`.gitignore` の書き方の一部に従う
   - `-z` で取り、空白や日本語を含むパスも引用符で囲まれないまま規則に当てる
 - リネーム
   - ファイルの数は1件、行の数は中身の変わった分だけを数える
-  - 規則には元のパスと先のパスの両方を当てる。`migrations/` の外へ動かす変更も回す
+  - 規則には元のパスと先のパスの両方を当てる
+  - `migrations/` の外へ動かす変更も回す
 - 削除
   - ファイルの数は1件、消した行はすべて行の数に入れる
   - 規則には消したパスを当てる
 - バイナリ
   - git が `-` と返し、行の数を測れないファイルは、行の数に入れず、`max_binary_files` で別に数える
-  - 例の上限は0にした。行の数で量を測れないので、既定では人に回す
+  - 例の上限は0にした
+  - 行の数で量を測れないので、既定では人に回す
   - 画像を自動で通したいときは、上限を上げる
 - 権限だけの変更（`chmod +x`）は、行の数0、ファイルの数1件として数える
 
@@ -142,7 +146,8 @@ GitHub の CODEOWNERS と同じく、`.gitignore` の書き方の一部に従う
 
 - 規則は base の側の設定のファイル（`git show <base>:<パス>`）から読む
   - head で規則を消しても、その head を判定する規則は変わらない
-  - base に設定のファイルが無いときは終了コード2にする。設定を入れる最初の変更は人が見る
+  - base に設定のファイルが無いときは終了コード2にする
+  - 設定を入れる最初の変更は人が見る
 - 設定のファイルのパスは、設定に書かなくても常に人に回す
   - 書き換える / 消す / 動かすのどれでも回す
   - 「この道具の設定（設定から外せない）」という規則の名前で出す
@@ -183,10 +188,14 @@ PreToolUse の hook で、`gh pr merge` を流す前に検査する
   - 1などほかの終了コードは「止めない誤り」として扱われ、呼び出しは進む
   - そのため `|| exit 2` で、人に回す（1）と判定できない（2）の両方を2にそろえる
 - `1>&2` で、当たった規則の一覧も stderr に出し、Claude に渡す
-- `if` には許可の規則を1つ書く。`gh pr merge` で始まるコマンドのときだけ動く
+- `if` には許可の規則を1つ書き、`gh pr merge` のときだけ動かす
+  - 末尾の ` *` は、引数の無い `gh pr merge` にも当たる
+  - `cd x && gh pr merge 12` のようにつないだコマンドは、どれか1つが当たれば動く
+  - Claude Code がコマンドを分けられない入力では、規則にかかわらず動く
+  - hooks の文書は `if` を best-effort とし、必ず止めたいものは権限の設定で止めるよう書いている
 - 手元の `HEAD` を `origin/main` と比べる
   - マージする PR のブランチを checkout し、push した後に使う前提
-  - `origin/main` が古いと merge base が古くなり、数える変更が増える。少ない側には外れない
+  - `origin/main` が古いと merge base が古くなり、数える変更が増える
 
 ## CI から呼ぶ
 
@@ -228,10 +237,12 @@ jobs:
           echo "route=$route" >> "$GITHUB_OUTPUT"
 ```
 
-- `fetch-depth: 0` で履歴を全部取る。浅い clone では merge base が見つからず、終了コード2になる
+- `fetch-depth: 0` で履歴を全部取る
+  - 浅い clone では merge base が見つからず、終了コード2になる
 - `--head` には PR の head の commit（`github.event.pull_request.head.sha`）を渡す
   - `pull_request` で checkout する既定の commit は、PR を base に合わせた merge の commit
-- スクリプトは base の側から取り出して流す。PR の側で書き換えたスクリプトで、その PR を判定させないため
+- スクリプトは base の側から取り出して流す
+  - PR の側で書き換えたスクリプトで、その PR を判定させないため
   - base にスクリプトが無ければ `git show` が失敗し、`route` が出ないまま止まる
 - 自動でマージする工程は、`needs.route.outputs.route == 'auto'` のときだけ動かす
 
@@ -289,20 +300,25 @@ ref の後ろに `^{commit}` を付けて渡すので、オプションに見え
 
 ## 限界
 
-- パスと量しか見ない。規則に当たらない場所の危ない変更は止めない
+- パスと量しか見ない
+  - 規則に当たらない場所の危ない変更は止めない
 - スクリプトとワークフローの定義を書き換える変更は、この道具だけでは止められない
   - CODEOWNERS とブランチの保護で、`.github/` などの変更に所有者の承認を必須にすると、GitHub の側で止められる
 - `.gitattributes` で `-diff` にしたファイルは、git がバイナリとして返すので、行の数ではなくバイナリの数で数える
-- 大文字と小文字を分けて当てる。大文字と小文字を区別しないファイルシステムで、`agents.md` のように別の書き方で作ったファイルには当たらない
-- リネームの検出は git の既定（中身が50%以上同じ）に従う。検出されないリネームは、削除と追加の2件として数える
-- hook の例は、マージする PR ではなく手元の `HEAD` を比べる。別の PR の番号を渡したマージには合わない
+- 大文字と小文字を分けて当てる
+  - 大文字と小文字を区別しないファイルシステムで、`agents.md` のように別の書き方で作ったファイルには当たらない
+- リネームの検出は git の既定（中身が50%以上同じ）に従う
+  - 検出されないリネームは、削除と追加の2件として数える
+- hook の例は、マージする PR ではなく手元の `HEAD` を比べる
+  - 別の PR の番号を渡したマージには合わない
+- hook の例の `if` は、`gh pr merge` の形にだけ当たる
+  - `gh api` で merge の API を呼ぶマージは止めない（[gh-confirm](../gh-confirm/README.md) は `gh api` と `bash -c` で包んだ形も読む）
 - Windows では動かしていない
 
 ## 確かめていないこと
 
 - 実際の Claude Code のセッションで、hook がマージを止めること
-  - 終了コードと `if` の扱いは公式の文書に合わせた
-  - `cd x && gh pr merge 12` のようにつないだコマンドに `if` が当たるか
+  - 終了コードと `if` の当たり方は、公式の文書に合わせた
 - 実際の GitHub Actions で、CI の例が動くこと
 - `pull_request` で流れるワークフローの定義が、PR の側の変更を含むか
   - 公式の文書のイベントのページでは確かめられなかった
@@ -311,6 +327,7 @@ ref の後ろに `^{commit}` を付けて渡すので、オプションに見え
 ## 参照資料
 
 - [Claude Code の hooks](https://code.claude.com/docs/en/hooks)（PreToolUse の終了コード2、`if`、`CLAUDE_PROJECT_DIR`）
+- [Claude Code の permissions](https://code.claude.com/docs/en/permissions)（末尾の ` *` が引数の無いコマンドにも当たること、つないだコマンドの扱い）
 - [GitHub Actions のイベント](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows)（`pull_request` の `GITHUB_SHA` と `github.event.pull_request.head.sha`）
 - [CODEOWNERS](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners)（パターンの書き方と、所有者の承認を必須にするブランチの保護）
 
