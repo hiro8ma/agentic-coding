@@ -190,6 +190,7 @@ Codex は、`session_meta` の `payload.thread_source` に、スレッドを始�
 - 人が始めたセッションではないので、指示ファイルやハーネスを変えた前後を見るときは混ぜない
 - 外したセッションの数は、`thread_source` ごとに `files.codex_non_user_threads` に出し、文字の出力にも1行を出す
 - 1つのファイルに `session_meta` が複数あるときは、最初のものの `thread_source` で決める
+- `thread_source` が文字列でないときは、人が始めていないスレッドに数え、JSON の文字列にした値ごとに件数を出す
 
 ### サブエージェント
 
@@ -319,14 +320,14 @@ python3 -m unittest discover -s tools/trace-check
 
 fixture とテストの記録は架空の内容で、日本語と英語の両方で書いた
 実在のセッションの文は写していない
-51件のテスト（128件のサブテスト）が Python 3.15.0で通った
+51件のテスト（130件のサブテスト）が Python 3.15.0で通った
 Python 3.9.6では、圧縮を実際に読む4件を飛ばし、残りの47件が通った
 ruff check と ruff format でも確かめた
 
 次のように壊すと、テストが落ちることも確かめた
 壊した実装は、リポジトリの外の複製で試した
 
-78通り壊し、Python 3.15.0では78通り、3.9.6では75通りでテストが落ちた
+81通り壊し、Python 3.15.0では81通り、3.9.6では78通りでテストが落ちた
 3.9.6で落ちなかった3通りは、圧縮を実際に読んで確かめるテストでしか見分けられず、そのテストは `compression.zstd` の無い3.9.6では流れない
 
 | 壊したところ | 落ちたテスト |
@@ -409,6 +410,9 @@ ruff check と ruff format でも確かめた
 | 最後の `session_meta` で決める | 最初の `session_meta` |
 | 外したスレッドの数を出さない | fixture の集計 / README の出力 / 人が始めていないスレッドの出力 / `thread_source` の値 |
 | 外したスレッドの1行を出さない | README の出力 / 人が始めていないスレッドの出力 |
+| 文字列でない `thread_source` を人が始めたスレッドに数える | `thread_source` の値 |
+| 読めない圧縮を形の分からないファイルの一覧に並べる | 圧縮の fixture を読めない |
+| 読んだファイルの内訳に読めない圧縮を書かない | 圧縮の fixture を読めない |
 
 ## 制約
 
@@ -430,13 +434,13 @@ ruff check と ruff format でも確かめた
 - 同じケースを前後で走らせて比べる評価（`codex exec --json` / `claude plugin eval` など）とは別物
   - この道具の率は、行動が変わったかもしれないと気づくための記述にとどめる
 - 率の差が偶然かどうかは判定しない。件数が少ない期間の率は、1件で大きく動く
+
+### 数え方の限界
+
 - 前後比較では、前と後でどちらも記録が残っているかを先に見る
   - Claude Code は、`cleanupPeriodDays`（既定30日）より古いセッションの記録を消す
   - Codex は、7日より古い記録を `.jsonl.zst` に圧縮する。Python 3.13以前で流すと、前の期間の Codex の記録がほとんど抜ける
   - `files.compressed_unreadable` が0でないときは、Python 3.14以降で流し直す
-
-### 数え方の限界
-
 - 編集は編集の道具だけで見る
   - Claude Code の Bash の `sed -i` や `cat > file`、Codex のシェルの `apply_patch` 以外の書き込みは、編集に数えない
 - Codex の code mode は、JavaScript を文字列として読むだけ
@@ -473,6 +477,7 @@ ruff check と ruff format でも確かめた
   - fork したセッションが前の記録を写すか
   - ログの圧縮が既定で有効か（`core/src/thread_store_builder.rs` は、圧縮が有効なときだけ圧縮の処理を動かす）
   - `thread_source` の `Feature` に入る、`automation` 以外の値
+  - `thread_source` を書き始めた版より前の自動実行のセッション。キーが無いので、人が始めたセッションに数える
 
 ## 参照資料
 

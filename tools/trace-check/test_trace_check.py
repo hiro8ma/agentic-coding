@@ -992,6 +992,7 @@ class ThreadSourceTest(LogCase):
             "automation": ("automation", False, {"automation": 1}),
             "guardian_review": ("guardian_review", False, {"guardian_review": 1}),
             "知らない文字列": ("nightly_digest", False, {"nightly_digest": 1}),
+            "文字列でない値": ({"feature": "x"}, False, {'{"feature": "x"}': 1}),
             "subagent": ("subagent", None, {}),
         }
         for name, (value, counted, non_user) in cases.items():
