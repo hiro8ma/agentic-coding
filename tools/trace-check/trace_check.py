@@ -82,7 +82,7 @@ CODEX_CONTEXT_PREFIXES = (
     "warning: your account was flagged for potentially high-risk cyber activity",
 )
 WRAPPED_TAG = re.compile(r"<([A-Za-z][\w-]*)[^>]*>.*</\1>", re.DOTALL)
-PATCH_IN_SHELL = re.compile(r"(?:^|[;&|]\s*)(?:apply_patch|applypatch)\b")
+PATCH_IN_SHELL = re.compile(r"(?:^|&&\s*)(?:apply_patch|applypatch)\b")
 SHELL_WRAPPERS = frozenset({"bash", "sh", "zsh"})
 EXIT_CODE_PATTERNS = (
     re.compile(r"^Exit code: (-?\d+)", re.MULTILINE),

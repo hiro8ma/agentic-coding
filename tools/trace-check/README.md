@@ -98,7 +98,7 @@ Google Cloud Tech の X の投稿（2026-12-07）は、ハーネスを変えた�
 |---|---|---|
 | 依頼 | `response_item` で `payload.type` が `message`、`payload.role` が `user` | `input_text` のブロック |
 | 編集 | `custom_tool_call` か `function_call` で `name` が `apply_patch` | なし |
-| 編集 | シェルのコマンドが `apply_patch` か `applypatch` で始まる（`cd x && apply_patch` も含む） | なし |
+| 編集 | シェルのコマンドが `apply_patch` か `applypatch` で始まるか、`&&` の後に続く（`cd x && apply_patch`） | なし |
 | シェル | `function_call` で `name` が `exec_command` | `arguments.cmd`（文字列） |
 | シェル | `function_call` で `name` が `shell_command` | `arguments.command`（文字列） |
 | シェル | `function_call` で `name` が `shell` か `container.exec` | `arguments.command`（配列） |
@@ -209,7 +209,7 @@ $ python3 tools/trace-check/trace_check.py tools/trace-check/fixtures --split-at
 
 ```bash
 python3 tools/trace-check/trace_check.py ~/.claude/projects ~/.codex/sessions
-python3 tools/trace-check/trace_check.py ~/.claude/projects --split-at 2026-11-20
+python3 tools/trace-check/trace_check.py ~/.claude/projects ~/.codex/sessions --split-at 2026-11-20 --utc-offset +09:00
 python3 tools/trace-check/trace_check.py ~/.codex/sessions --since 2026-11-01 --until 2026-11-30 --json
 python3 tools/trace-check/trace_check.py ~/.claude/projects --verify-pattern '\b(go test|golangci-lint run)\b'
 ```
@@ -239,12 +239,12 @@ python3 -m unittest discover -s tools/trace-check
 
 fixture とテストの記録は架空の内容で、日本語と英語の両方で書いた
 実在のセッションの文は写していない
-30件のテスト（72件のサブテスト）が Python 3.9.6と3.15.0で通り、ruff check と ruff format で確かめた
+30件のテスト（74件のサブテスト）が Python 3.9.6と3.15.0で通り、ruff check と ruff format で確かめた
 
 次のように壊すと、テストが落ちることも確かめた
 壊した実装は、リポジトリの外の複製で試した
 
-40通り壊し、40通りでテストが落ちた（Python 3.15.0と3.9.6の両方）
+41通り壊し、41通りでテストが落ちた（Python 3.15.0と3.9.6の両方）
 
 | 壊したところ | 落ちたテスト |
 |---|---|
@@ -273,6 +273,7 @@ fixture とテストの記録は架空の内容で、日本語と英語の両方
 | Codex のタグを閉じなくても除く | 画像の札 |
 | シェルの `apply_patch` を編集に数えない | Codex の編集の形 / fixture の集計 / README の出力 |
 | `cd x &&` の後の `apply_patch` を見ない | Codex の編集の形 |
+| `\|` や `;` の後の `apply_patch` も編集に数える | Codex の編集の形 |
 | `bash -lc` の中を取り出さない | Codex の編集の形 / fixture の集計 / README の出力 |
 | `exec_command` の `cmd` を読まない | Codex の依頼でない文 / Codex の編集の形 / fixture の集計 / README の出力 / Codex の検証と終了コード |
 | `local_shell_call` を読まない | fixture の集計 / README の出力 / Codex の検証と終了コード |
@@ -343,12 +344,12 @@ Codex の記録の形は、openai/codex の main の commit `e1bf98a10c83` と�
 
 - 依頼から除く文の印
   - [contextual_user_message.rs](https://github.com/openai/codex/blob/e1bf98a10c839e1da5e8badc1921c2a9a4bedfbe/codex-rs/core/src/context/contextual_user_message.rs)（どの印に当たれば除くか）と、同じディレクトリの [user_instructions.rs](https://github.com/openai/codex/blob/e1bf98a10c839e1da5e8badc1921c2a9a4bedfbe/codex-rs/core/src/context/user_instructions.rs) / [turn_aborted.rs](https://github.com/openai/codex/blob/e1bf98a10c839e1da5e8badc1921c2a9a4bedfbe/codex-rs/core/src/context/turn_aborted.rs) などの印
-  - [protocol.rs](https://github.com/openai/codex/blob/e1bf98a10c839e1da5e8badc1921c2a9a4bedfbe/codex-rs/protocol/src/protocol.rs)（`<environment_context>` などの印と、`SessionSource` の `subagent`）
+  - [protocol.rs](https://github.com/openai/codex/blob/e1bf98a10c839e1da5e8badc1921c2a9a4bedfbe/codex-rs/protocol/src/protocol.rs)（`<environment_context>` などの印、`SessionSource` の `subagent`、`ThreadSource` の `subagent`）
   - [rust-v0.58.0 の event_mapping.rs](https://github.com/openai/codex/blob/rust-v0.58.0/codex-rs/core/src/event_mapping.rs)（古い版の `<user_instructions>` と `<environment_context>`）
 - 道具の名前と引数
   - [shell_spec.rs](https://github.com/openai/codex/blob/e1bf98a10c839e1da5e8badc1921c2a9a4bedfbe/codex-rs/core/src/tools/handlers/shell_spec.rs)（`exec_command` の `cmd`）と [apply_patch_spec.rs](https://github.com/openai/codex/blob/e1bf98a10c839e1da5e8badc1921c2a9a4bedfbe/codex-rs/core/src/tools/handlers/apply_patch_spec.rs)（freeform の `apply_patch`）
-  - [rust-v0.58.0 の tools/spec.rs](https://github.com/openai/codex/blob/rust-v0.58.0/codex-rs/core/src/tools/spec.rs)（`shell` の配列と `shell_command` の文字列）と [apply_patch.rs](https://github.com/openai/codex/blob/rust-v0.58.0/codex-rs/core/src/tools/handlers/apply_patch.rs)（関数の `apply_patch` の `input`）
-  - [invocation.rs](https://github.com/openai/codex/blob/e1bf98a10c839e1da5e8badc1921c2a9a4bedfbe/codex-rs/apply-patch/src/invocation.rs)（シェルで呼ぶ `apply_patch` と `applypatch`）
+  - [rust-v0.58.0 の tools/spec.rs](https://github.com/openai/codex/blob/rust-v0.58.0/codex-rs/core/src/tools/spec.rs)（`shell` の配列、`shell_command` の文字列、`container.exec` を `shell` と同じ処理に回す登録）と [apply_patch.rs](https://github.com/openai/codex/blob/rust-v0.58.0/codex-rs/core/src/tools/handlers/apply_patch.rs)（関数の `apply_patch` の `input`）
+  - [invocation.rs](https://github.com/openai/codex/blob/e1bf98a10c839e1da5e8badc1921c2a9a4bedfbe/codex-rs/apply-patch/src/invocation.rs)（シェルで呼ぶ `apply_patch` と `applypatch`、`cd x && apply_patch` の形）
   - [models.rs](https://github.com/openai/codex/blob/e1bf98a10c839e1da5e8badc1921c2a9a4bedfbe/codex-rs/protocol/src/models.rs)（`local_shell_call` の `action.command`）
 - 終了コード
   - [tools/context.rs](https://github.com/openai/codex/blob/e1bf98a10c839e1da5e8badc1921c2a9a4bedfbe/codex-rs/core/src/tools/context.rs)（`Process exited with code`）と [tools/mod.rs](https://github.com/openai/codex/blob/e1bf98a10c839e1da5e8badc1921c2a9a4bedfbe/codex-rs/core/src/tools/mod.rs)（`Exit code:`）

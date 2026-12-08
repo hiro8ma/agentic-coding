@@ -246,6 +246,10 @@ class ClaudeJudgeTest(LogCase):
                 "passed",
             ),
             "編集の後に検証が無い": ([edit(), bash("git status")], "unverified"),
+            "編集が続いた後に検証して通った": (
+                [edit(), edit(), bash("python3 -m pytest -q", "v"), "ok"],
+                "passed",
+            ),
             "検証の後にまた編集した": (
                 [edit(), bash("go test ./...", "v"), "ok", edit()],
                 "unverified",
@@ -435,6 +439,10 @@ class CodexTest(LogCase):
                 cx_call("shell", "p", {"command": ["bash", "-lc", heredoc]}),
                 "shell(apply_patch)",
             ),
+            "パイプの後の apply_patch は検索の語": (
+                cx_call("exec_command", "p", {"cmd": "rg -n 'shell|apply_patch' src"}),
+                None,
+            ),
             "exec_command の cd の後の apply_patch": (
                 cx_call("exec_command", "p", {"cmd": "cd app && " + heredoc}),
                 "exec_command(apply_patch)",
@@ -443,6 +451,10 @@ class CodexTest(LogCase):
         for name, (call, tool) in cases.items():
             with self.subTest(name):
                 code, report = self.check([cx_meta(), cx_user("Fix it"), call])
+                if tool is None:
+                    self.assertEqual(self.total(report)["edit_turns"], 0)
+                    self.assertEqual(code, tc.EXIT_OK)
+                    continue
                 self.assertEqual(self.total(report)["unverified"], 1)
                 self.assertEqual(report["unverified"][0]["last_edit_tool"], tool)
                 self.assertEqual(code, tc.EXIT_FOUND)
