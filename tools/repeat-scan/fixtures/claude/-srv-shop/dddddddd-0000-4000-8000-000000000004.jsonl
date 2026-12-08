@@ -1,0 +1,2 @@
+{"type": "user", "message": {"role": "user", "content": "PR の説明を書いて"}, "isSidechain": false, "cwd": "/srv/shop", "sessionId": "aaaaaaaa-0000-4000-8000-000000000001", "uuid": "a-1", "timestamp": "2026-11-02T01:00:00.000Z", "origin": {"kind": "human"}}
+{"type": "user", "message": {"role": "user", "content": "README の誤字を直して"}, "isSidechain": false, "cwd": "/srv/shop", "sessionId": "dddddddd-0000-4000-8000-000000000004", "uuid": "d-1", "timestamp": "2026-11-23T01:00:00.000Z", "origin": {"kind": "human"}}

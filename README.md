@@ -70,6 +70,7 @@ Skill は Markdown とディレクトリだけで構成するため、同じ Ski
   - `github-actions/` `github-issue/` — Issue から提案書の PR を作るワークフロー（Codex 版 / Claude Code 版）、プロンプト、Issue の雛形
 - **tools/** — エージェントの作業を決まった規則で確かめる CLI
   - [trace-check/](tools/trace-check/) — セッションのログから、編集したのに最後の編集の後に検証のコマンドを流さずに終えたターンを数え、日付の前後で率を並べる
+  - [repeat-scan/](tools/repeat-scan/) — Claude Code と Codex のログから、3回以上繰り返したのにスキルが使われなかった依頼を数える
 - **.claude/** — Claude Code の設定と言語別ガイドライン
   - `commands/` — カスタムスラッシュコマンド
   - `skills/` — Claude Code の Skill
