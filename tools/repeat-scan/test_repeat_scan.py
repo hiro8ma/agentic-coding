@@ -506,7 +506,7 @@ class CodexRequestTest(LogCase):
 
 class ClusterTest(LogCase):
     def test_default_threshold_on_labeled_pairs(self) -> None:
-        """既定の閾値で、同じ作業の言い換えをまとめ、違う作業を分ける。README の表と同じ組"""
+        """既定の閾値で、同じ作業の言い換えをまとめ、違う作業を分ける。README の表と同じ組で、README に書いた近さも確かめる"""
         testCases = {
             "同じ作業 / PR の説明": {
                 "a": "PR の説明を書いて",
@@ -522,6 +522,7 @@ class ClusterTest(LogCase):
                 "a": "週報を作って",
                 "b": "今週の週報を作ってください",
                 "want": True,
+                "score": 0.417,
             },
             "同じ作業 / ブランチのレビュー": {
                 "a": "このブランチの変更をレビューして",
@@ -607,6 +608,7 @@ class ClusterTest(LogCase):
                 "a": "lint を流して直して",
                 "b": "lint の設定を見直して",
                 "want": False,
+                "score": 0.333,
             },
             "違う作業 / 原因と翻訳": {
                 "a": "このエラーの原因を調べて",
@@ -632,16 +634,19 @@ class ClusterTest(LogCase):
                 "a": "summarize the meeting notes",
                 "b": "translate the meeting notes",
                 "want": True,
+                "score": 0.444,
             },
             "限界 / 1文字違うだけの違う作業はまとまる": {
                 "a": "週報を作って",
                 "b": "日報を作って",
                 "want": True,
+                "score": 0.667,
             },
             "限界 / 書き方の揺れはまとまらない": {
                 "a": "変更をコミットして push して",
                 "b": "コミットしてプッシュして",
                 "want": False,
+                "score": 0.278,
             },
         }
         for tn, tc in testCases.items():
@@ -652,6 +657,8 @@ class ClusterTest(LogCase):
                 self.assertEqual(
                     score >= rs.DEFAULT_THRESHOLD, tc["want"], f"{score:.3f}"
                 )
+                if "score" in tc:
+                    self.assertEqual(round(score, 3), tc["score"])
 
     def test_normalization_drops_urls_numbers_code_paths_and_symbols(self) -> None:
         testCases = {
