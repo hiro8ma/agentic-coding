@@ -88,6 +88,16 @@ EXIT_CODE_PATTERNS = (
     re.compile(r"^Exit code: (-?\d+)", re.MULTILINE),
     re.compile(r"^Process exited with code (-?\d+)", re.MULTILINE),
 )
+# code mode の exec は JavaScript の文字列を受け、中から tools.<名前>(...) で道具を呼ぶ
+CODE_MODE_TOOL = "exec"
+NESTED_CALL = re.compile(r"\btools\s*\.\s*([A-Za-z_$][\w$]*)\s*\(")
+CMD_KEY = re.compile(r"""["']?cmd["']?\s*:\s*""")
+NESTED_EXIT_CODE = re.compile(r'"exit_code"\s*:\s*(-?\d+|null)')
+# JavaScript の文字列に書いた patch は、改行が逆斜線と n の2文字のまま残る
+PATCH_PATH = re.compile(
+    r"\*\*\* (?:Add|Update|Delete) File: (.+?)(?=\\n|\\r|[\r\n\"'`]|$)"
+)
+JS_ESCAPES = {"n": "\n", "t": "\t", "r": "\r"}
 
 
 class CheckError(Exception):
@@ -101,6 +111,7 @@ class Action:
     command: str = ""
     call_id: str = ""
     background: bool = False
+    paths: tuple[str, ...] = ()
 
 
 @dataclass
@@ -284,7 +295,15 @@ def parse_claude(path: Path, records: list[dict]) -> FileResult:
                 block.get("input") if isinstance(block.get("input"), dict) else {}
             )
             if name in CLAUDE_EDIT_TOOLS:
-                current.actions.append(Action("edit", name, call_id=call_id))
+                path_value = tool_input.get(
+                    "file_path", tool_input.get("notebook_path")
+                )
+                paths = (
+                    (path_value,) if isinstance(path_value, str) and path_value else ()
+                )
+                current.actions.append(
+                    Action("edit", name, call_id=call_id, paths=paths)
+                )
             elif name in CLAUDE_SHELL_TOOLS:
                 command = tool_input.get("command")
                 current.actions.append(
@@ -360,12 +379,92 @@ def shell_script(command: object) -> str:
     return " ".join(command)
 
 
+def patch_paths(text: str) -> tuple[str, ...]:
+    """apply_patch の patch の Add / Update / Delete の行から、ファイルのパスを取る"""
+    found = []
+    for match in PATCH_PATH.finditer(text):
+        path = match.group(1).strip()
+        if path and path not in found:
+            found.append(path)
+    return tuple(found)
+
+
+def read_js_string(source: str, start: int) -> str | None:
+    """start から始まる JavaScript の文字列の値を返す。文字列でなければ None"""
+    if start >= len(source) or source[start] not in "\"'`":
+        return None
+    quote = source[start]
+    out = []
+    index = start + 1
+    while index < len(source):
+        char = source[index]
+        if char == "\\" and index + 1 < len(source):
+            nxt = source[index + 1]
+            out.append(JS_ESCAPES.get(nxt, nxt))
+            index += 2
+            continue
+        if char == quote:
+            return "".join(out)
+        out.append(char)
+        index += 1
+    return None
+
+
+def code_mode_actions(source: str, call_id: str) -> tuple[list[Action], int]:
+    """exec の JavaScript から、中で呼んだ apply_patch と exec_command を順に取り出す
+
+    exec_command の数も返す。終了コードを1つに決められるかの判断に使う
+    """
+    calls = [(m.start(), m.end(), m.group(1)) for m in NESTED_CALL.finditer(source)]
+    patches = [start for start, _, name in calls if name == "apply_patch"]
+    paths = patch_paths(source)
+    actions = []
+    shells = 0
+    for index, (start, end, name) in enumerate(calls):
+        if name == "apply_patch":
+            actions.append(
+                Action("edit", "exec(apply_patch)", call_id=call_id, paths=paths)
+            )
+            continue
+        if name != "exec_command":
+            continue
+        shells += 1
+        limit = calls[index + 1][0] if index + 1 < len(calls) else len(source)
+        key = CMD_KEY.search(source, end, limit)
+        command = read_js_string(source, key.end()) if key else None
+        if command is not None and PATCH_IN_SHELL.search(command.lstrip()):
+            actions.append(
+                Action(
+                    "edit",
+                    "exec(exec_command(apply_patch))",
+                    call_id=call_id,
+                    paths=patch_paths(command),
+                )
+            )
+            continue
+        if command is None:
+            # cmd が変数のときは、前の編集から次の編集までの文に検証の正規表現を当てる
+            before = [p for p in patches if p < start]
+            after = [p for p in patches if p > start]
+            command = source[
+                before[-1] if before else 0 : after[0] if after else len(source)
+            ]
+        actions.append(Action("shell", "exec(exec_command)", command, call_id))
+    return actions, shells
+
+
 def codex_action(payload: dict) -> Action | None:
     kind = payload.get("type")
     call_id = payload.get("call_id") if isinstance(payload.get("call_id"), str) else ""
     name = payload.get("name")
-    if kind in ("function_call", "custom_tool_call") and name in CODEX_PATCH_TOOLS:
-        return Action("edit", name, call_id=call_id)
+    if kind == "custom_tool_call" and name in CODEX_PATCH_TOOLS:
+        patch = payload.get("input")
+        paths = patch_paths(patch) if isinstance(patch, str) else ()
+        return Action("edit", name, call_id=call_id, paths=paths)
+    if kind == "function_call" and name in CODEX_PATCH_TOOLS:
+        patch = load_arguments(payload.get("arguments")).get("input")
+        paths = patch_paths(patch) if isinstance(patch, str) else ()
+        return Action("edit", name, call_id=call_id, paths=paths)
     command: object = None
     if kind == "function_call" and name in CODEX_SHELL_TOOLS:
         args = load_arguments(payload.get("arguments"))
@@ -378,7 +477,9 @@ def codex_action(payload: dict) -> Action | None:
         return None
     script = shell_script(command)
     if PATCH_IN_SHELL.search(script.lstrip()):
-        return Action("edit", f"{name}(apply_patch)", call_id=call_id)
+        return Action(
+            "edit", f"{name}(apply_patch)", call_id=call_id, paths=patch_paths(script)
+        )
     return Action("shell", str(name), script, call_id)
 
 
@@ -401,6 +502,17 @@ def codex_exit_ok(output: object) -> bool | None:
     return None
 
 
+def code_mode_exit_ok(outputs: list[object], shells: int) -> bool | None:
+    """exec の出力の "exit_code" から成否を読む
+
+    exec_command が1つで、出力の exit_code も1つのときだけ決める。ほかは決めない
+    """
+    codes = NESTED_EXIT_CODE.findall("\n".join(as_text(out) for out in outputs))
+    if shells != 1 or len(codes) != 1 or codes[0] == "null":
+        return None
+    return int(codes[0]) == 0
+
+
 def codex_is_subagent(payload: dict) -> bool:
     source = payload.get("source")
     if isinstance(source, dict) and "subagent" in source:
@@ -412,6 +524,8 @@ def parse_codex(path: Path, records: list[dict]) -> FileResult:
     result = FileResult(path, CODEX)
     session = path.stem
     current: Turn | None = None
+    outputs: dict[str, list[object]] = {}
+    code_mode_shells: dict[str, int] = {}
     for record in records:
         kind = record.get("type")
         payload = record.get("payload")
@@ -433,7 +547,7 @@ def parse_codex(path: Path, records: list[dict]) -> FileResult:
         if item_type in ("function_call_output", "custom_tool_call_output"):
             call_id = payload.get("call_id")
             if isinstance(call_id, str):
-                result.results[call_id] = codex_exit_ok(payload.get("output"))
+                outputs.setdefault(call_id, []).append(payload.get("output"))
             continue
         if item_type == "message" and payload.get("role") == "user":
             text = codex_request_text(payload)
@@ -448,9 +562,22 @@ def parse_codex(path: Path, records: list[dict]) -> FileResult:
             continue
         if current is None:
             continue
+        if item_type == "custom_tool_call" and payload.get("name") == CODE_MODE_TOOL:
+            call_id = payload.get("call_id")
+            source = payload.get("input")
+            if isinstance(call_id, str) and isinstance(source, str):
+                actions, shells = code_mode_actions(source, call_id)
+                current.actions.extend(actions)
+                code_mode_shells[call_id] = shells
+            continue
         action = codex_action(payload)
         if action is not None:
             current.actions.append(action)
+    for call_id, outs in outputs.items():
+        if call_id in code_mode_shells:
+            result.results[call_id] = code_mode_exit_ok(outs, code_mode_shells[call_id])
+        else:
+            result.results[call_id] = codex_exit_ok(outs[-1])
     for turn in result.turns:
         turn.session = session
     if result.subagent:
@@ -461,10 +588,23 @@ def parse_codex(path: Path, records: list[dict]) -> FileResult:
 # ---- 判定と集計 ----------------------------------------------------------
 
 
-def judge(turn: Turn, results: dict[str, bool | None], verify: re.Pattern) -> Judged:
+def counts_as_edit(action: Action, edit_pattern: re.Pattern | None) -> bool:
+    if action.kind != "edit":
+        return False
+    if edit_pattern is None:
+        return True
+    return any(edit_pattern.search(path) for path in action.paths)
+
+
+def judge(
+    turn: Turn,
+    results: dict[str, bool | None],
+    verify: re.Pattern,
+    edit_pattern: re.Pattern | None = None,
+) -> Judged:
     last_edit = -1
     for index, action in enumerate(turn.actions):
-        if action.kind == "edit":
+        if counts_as_edit(action, edit_pattern):
             last_edit = index
     if last_edit < 0:
         return Judged(turn, "no_edit")
@@ -548,6 +688,7 @@ def local_time(moment: datetime, tz: timezone | None) -> datetime:
 @dataclass
 class Options:
     verify: re.Pattern
+    edit: re.Pattern | None
     tz: timezone | None
     since: date | None
     until: date | None
@@ -643,6 +784,8 @@ def build_report(
     seen_requests: set[str] = set()
     duplicates = 0
     undated = 0
+    pathless = 0
+    outside = 0
     for result in parsed:
         for turn in result.turns:
             if turn.uuid is not None:
@@ -655,11 +798,20 @@ def build_report(
                 if turn.time is None:
                     undated += 1
                 continue
-            judged.append((period, judge(turn, result.results, opts.verify)))
+            judged.append((period, judge(turn, result.results, opts.verify, opts.edit)))
+            if opts.edit is not None:
+                for action in turn.actions:
+                    if action.kind != "edit":
+                        continue
+                    if not action.paths:
+                        pathless += 1
+                    elif not counts_as_edit(action, opts.edit):
+                        outside += 1
     agents = [a for a in (CLAUDE, CODEX) if any(r.kind == a for r in parsed)]
     periods = ["before", "after"] if opts.split_at else ["all"]
     return {
         "verify_pattern": opts.verify.pattern,
+        "edit_pattern": opts.edit.pattern if opts.edit else None,
         "utc_offset": offset_text(opts.tz),
         "since": args.since,
         "until": args.until,
@@ -676,6 +828,8 @@ def build_report(
         "no_edit_turns": sum(item.status == "no_edit" for _, item in judged),
         "duplicate_turns": duplicates,
         "undated_turns": undated,
+        "edits_outside_pattern": outside if opts.edit else None,
+        "edits_without_path": pathless if opts.edit else None,
         "summary": summarize(judged, periods, agents),
         "unverified": [
             turn_entry(item, period, opts, args)
@@ -737,6 +891,13 @@ def render_text(report: dict, opts: Options, args: argparse.Namespace) -> str:
         f"サブエージェントのファイル{files['subagent']}件は数えない",
         f"依頼のターン{report['turns']}件（うち編集の無いターン{report['no_edit_turns']}件）",
         f"検証のコマンドの正規表現 {opts.verify.pattern}",
+        (
+            f"編集のパスの正規表現 {opts.edit.pattern}（当たらない編集"
+            f"{report['edits_outside_pattern']}件と、パスの取れない編集"
+            f"{report['edits_without_path']}件は数えない）"
+            if opts.edit
+            else "編集のパスの正規表現 なし（すべての編集を数える）"
+        ),
         f"日付は{'UTC' + offset if offset else 'この端末のタイムゾーン'}で切る",
     ]
     if report["duplicate_turns"]:
@@ -802,6 +963,10 @@ def build_parser() -> argparse.ArgumentParser:
         default=DEFAULT_VERIFY_PATTERN,
         help="検証のコマンドに当てる正規表現。既定は例にすぎない",
     )
+    parser.add_argument(
+        "--edit-pattern",
+        help="編集したファイルのパスに当てる正規表現。当たる編集だけを数える。既定はすべての編集",
+    )
     parser.add_argument("--since", help="この日（YYYY-MM-DD）以降のターンだけを数える")
     parser.add_argument("--until", help="この日（YYYY-MM-DD）までのターンだけを数える")
     parser.add_argument(
@@ -835,12 +1000,23 @@ def options(args: argparse.Namespace) -> Options:
         ) from None
     if args.max_chars < 1:
         raise CheckError("--max-chars は1以上にする")
+    edit = None
+    if args.edit_pattern is not None:
+        if not args.edit_pattern:
+            raise CheckError("--edit-pattern が空")
+        try:
+            edit = re.compile(args.edit_pattern)
+        except re.error as exc:
+            raise CheckError(
+                f"--edit-pattern を正規表現として読めない（{exc}）"
+            ) from None
     since = parse_date(args.since, "--since")
     until = parse_date(args.until, "--until")
     if since and until and since > until:
         raise CheckError("--since が --until より後になっている")
     return Options(
         verify,
+        edit,
         parse_offset(args.utc_offset),
         since,
         until,

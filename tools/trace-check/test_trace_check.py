@@ -151,6 +151,52 @@ def cx_out(call_id: str, output: object) -> dict:
     )
 
 
+CODE_FILES = r"\.(py|go|ts|tsx|js|mjs|cjs|sh|sql|rs)$"
+
+
+def summary_rows(report: dict) -> dict:
+    return {
+        (row["period"], row["agent"]): (
+            row["edit_turns"],
+            row["unverified"],
+            row["failed"],
+            row["unknown_result"],
+            row["aborted"],
+        )
+        for row in report["summary"]
+    }
+
+
+def cx_exec(source: str, call_id: str = "e1") -> dict:
+    return cx(
+        "response_item",
+        {
+            "type": "custom_tool_call",
+            "name": "exec",
+            "call_id": call_id,
+            "input": source,
+        },
+    )
+
+
+def cx_exec_out(call_id: str, *texts: str) -> dict:
+    return cx(
+        "response_item",
+        {
+            "type": "custom_tool_call_output",
+            "call_id": call_id,
+            "output": [{"type": "input_text", "text": text} for text in texts],
+        },
+    )
+
+
+def nested_result(code: object) -> str:
+    return json.dumps({"wall_time_seconds": 0.5, "exit_code": code, "output": "x"})
+
+
+JS_PATCH = 'await tools.apply_patch("*** Begin Patch\\n*** Update File: app/a.py\\n*** End Patch");\n'
+
+
 class LogCase(unittest.TestCase):
     def setUp(self) -> None:
         tmp = tempfile.TemporaryDirectory()
@@ -550,6 +596,269 @@ class CodexTest(LogCase):
         )
 
 
+class CodeModeTest(LogCase):
+    """code mode の exec の JavaScript の中の tools.<名前>(...) を読む"""
+
+    def outcome(self, source: str, *outputs: tuple[str, ...]) -> tuple[int, dict]:
+        records = [cx_meta(), cx_user("Fix it"), cx_exec(source)]
+        records += [cx_exec_out("e1", *texts) for texts in outputs]
+        code, report = self.check(records)
+        return code, self.total(report)
+
+    def status(self, row: dict) -> str:
+        if not row["edit_turns"]:
+            return "no_edit"
+        for key in ("unverified", "failed", "unknown_result"):
+            if row[key]:
+                return key
+        return "passed"
+
+    def test_order_inside_one_exec(self) -> None:
+        verify = 'const r = await tools.exec_command({"cmd": "pytest -q"});\ntext(JSON.stringify(r));\n'
+        cases = {
+            "編集の後に検証": (JS_PATCH + verify, "passed"),
+            "検証の後に編集": (verify + JS_PATCH, "unverified"),
+            "編集だけ": (JS_PATCH, "unverified"),
+            "検証でないコマンドだけ": (
+                JS_PATCH + 'await tools.exec_command({"cmd": "git diff"});',
+                "unverified",
+            ),
+            "編集の無い exec": (verify, "no_edit"),
+            "ほかの道具だけ": ('await tools.view_image({"path": "a.png"});', "no_edit"),
+            "cmd の値がテンプレートの文字列": (
+                JS_PATCH + "await tools.exec_command({cmd: `go test ./...`});",
+                "passed",
+            ),
+            "cmd の値が前に書いた変数": (
+                'const c = "pytest -q";\n'
+                + JS_PATCH
+                + "await tools.exec_command({cmd: c});",
+                "unverified",
+            ),
+            "cmd の値が後で回す配列": (
+                JS_PATCH
+                + 'for (const c of ["pytest -q"]) { await tools.exec_command({"cmd": c}); }',
+                "passed",
+            ),
+            "編集の無い exec の cmd の値が変数": (
+                'const c = "pytest -q";\nawait tools.exec_command({cmd: c});',
+                "no_edit",
+            ),
+        }
+        for name, (source, want) in cases.items():
+            with self.subTest(name):
+                _, row = self.outcome(source, ("Script completed", nested_result(0)))
+                self.assertEqual(self.status(row), want)
+
+    def test_variable_cmd_without_edit_counts_as_verification_for_an_earlier_edit(
+        self,
+    ) -> None:
+        records = [
+            cx_meta(),
+            cx_user("Fix it"),
+            cx_patch(),
+            cx_exec('const c = "pytest -q";\nawait tools.exec_command({cmd: c});'),
+            cx_exec_out("e1", "Script completed", nested_result(0)),
+        ]
+        _, report = self.check(records)
+        self.assertEqual(self.status(self.total(report)), "passed")
+
+    def test_exit_code_is_used_only_when_it_is_unambiguous(self) -> None:
+        one = 'await tools.exec_command({"cmd": "pytest"});\n'
+        cases = {
+            "1つの exec_command と1つの0": (
+                one,
+                [("Script completed", nested_result(0))],
+                "passed",
+            ),
+            "1つの exec_command と1つの1": (
+                one,
+                [("Script completed", nested_result(1))],
+                "failed",
+            ),
+            "exit_code が null": (
+                one,
+                [("Script completed", nested_result(None))],
+                "unknown_result",
+            ),
+            "まだ動いている null と、終わった0": (
+                'for (const c of ["pytest", "pytest -x"]) { await tools.exec_command({"cmd": c}); }\n',
+                [("Script completed", nested_result(None), nested_result(0))],
+                "unknown_result",
+            ),
+            "exit_code が2つ": (
+                one,
+                [("Script completed", nested_result(0), nested_result(1))],
+                "unknown_result",
+            ),
+            "exec_command が2つで exit_code が1つ": (
+                one + 'await tools.exec_command({"cmd": "go vet ./..."});\n',
+                [("Script completed", nested_result(0))],
+                "unknown_result",
+            ),
+            "exit_code が無い": (
+                one,
+                [("Script failed", "Script error: boom")],
+                "unknown_result",
+            ),
+            "notify の出力と最後の出力を合わせて1つ": (
+                one,
+                [("progress",), ("Script completed", nested_result(1))],
+                "failed",
+            ),
+            "notify の出力と最後の出力に1つずつ": (
+                one,
+                [
+                    ("Script running", nested_result(0)),
+                    ("Script completed", nested_result(1)),
+                ],
+                "unknown_result",
+            ),
+        }
+        for name, (verify, outputs, want) in cases.items():
+            with self.subTest(name):
+                _, row = self.outcome(JS_PATCH + verify, *outputs)
+                self.assertEqual(self.status(row), want)
+
+    def test_apply_patch_through_exec_command_is_an_edit(self) -> None:
+        source = 'await tools.exec_command({"cmd": "apply_patch <<\'EOF\'\\n*** Begin Patch\\n*** Update File: app/b.py\\n*** End Patch\\nEOF"});'
+        code, report = self.check([cx_meta(), cx_user("Fix it"), cx_exec(source)])
+        self.assertEqual(self.total(report)["unverified"], 1)
+        self.assertEqual(
+            report["unverified"][0]["last_edit_tool"], "exec(exec_command(apply_patch))"
+        )
+        self.assertEqual(code, tc.EXIT_FOUND)
+
+    def test_other_tools_named_exec_or_js_are_not_code_mode(self) -> None:
+        cases = {
+            "function_call の js": cx_call("js", "j1", {"code": JS_PATCH}),
+            "function_call の exec": cx_call("exec", "j1", {"input": JS_PATCH}),
+        }
+        for name, call in cases.items():
+            with self.subTest(name):
+                _, report = self.check([cx_meta(), cx_user("Fix it"), call])
+                self.assertEqual(self.total(report)["edit_turns"], 0)
+
+
+class EditPatternTest(LogCase):
+    def test_paths_of_edits(self) -> None:
+        heredoc = "apply_patch <<'EOF'\n*** Begin Patch\n*** Delete File: app/old.py\n*** End Patch\nEOF"
+        cases = {
+            "Claude の Edit の file_path": (assistant(edit()), ("app/main.py",)),
+            "Claude の NotebookEdit の notebook_path": (
+                assistant(
+                    {
+                        "type": "tool_use",
+                        "id": "n1",
+                        "name": "NotebookEdit",
+                        "input": {"notebook_path": "nb/a.ipynb"},
+                    }
+                ),
+                ("nb/a.ipynb",),
+            ),
+            "Claude の file_path の無い Edit": (
+                assistant(
+                    {"type": "tool_use", "id": "n2", "name": "Edit", "input": {}}
+                ),
+                (),
+            ),
+            "Codex の custom の apply_patch": (
+                cx(
+                    "response_item",
+                    {
+                        "type": "custom_tool_call",
+                        "name": "apply_patch",
+                        "call_id": "p",
+                        "input": "*** Begin Patch\n*** Update File: app/a.py\n@@\n*** Add File: docs/b.md\n+x\n*** End Patch",
+                    },
+                ),
+                ("app/a.py", "docs/b.md"),
+            ),
+            "Codex の関数の apply_patch": (
+                cx_call(
+                    "apply_patch",
+                    "p",
+                    {"input": "*** Begin Patch\n*** Add File: app/c.go\n*** End Patch"},
+                ),
+                ("app/c.go",),
+            ),
+            "Codex のシェルの apply_patch": (
+                cx_call("shell", "p", {"command": ["bash", "-lc", heredoc]}),
+                ("app/old.py",),
+            ),
+            "Codex の exec の文字列の patch": (cx_exec(JS_PATCH), ("app/a.py",)),
+            "Codex の File の行の無い patch": (cx_patch(), ()),
+        }
+        for name, (record, want) in cases.items():
+            with self.subTest(name):
+                head = (
+                    [user("直して")]
+                    if record["type"] == "assistant"
+                    else [cx_meta(), cx_user("x")]
+                )
+                path = self.write(head + [record])
+                parsed = tc.parse_file(path)
+                edits = [a for t in parsed.turns for a in t.actions if a.kind == "edit"]
+                self.assertEqual(len(edits), 1)
+                self.assertEqual(edits[0].paths, want)
+
+    def test_only_matching_edits_count(self) -> None:
+        md = {
+            "type": "tool_use",
+            "id": "w1",
+            "name": "Write",
+            "input": {"file_path": "docs/a.md", "content": "x"},
+        }
+        cases = {
+            "コードの編集の後に検証、その後に文書の編集": (
+                [
+                    assistant(edit()),
+                    assistant(bash("pytest", "v")),
+                    result("v"),
+                    assistant(md),
+                ],
+                ("unverified", None),
+                ("passed", 0),
+            ),
+            "文書の編集だけ": ([assistant(md)], ("unverified", None), ("no_edit", 0)),
+            "パスの取れない編集だけ": (
+                [
+                    assistant(
+                        {"type": "tool_use", "id": "e9", "name": "Edit", "input": {}}
+                    )
+                ],
+                ("unverified", None),
+                ("no_edit", 1),
+            ),
+        }
+        for name, (steps, without, with_pattern) in cases.items():
+            with self.subTest(name):
+                records = [user("直して")] + steps
+                for args, (want, pathless) in (
+                    ((), without),
+                    (("--edit-pattern", CODE_FILES), with_pattern),
+                ):
+                    _, report = self.check(records, *args)
+                    row = self.total(report)
+                    got = (
+                        "no_edit"
+                        if not row["edit_turns"]
+                        else ("unverified" if row["unverified"] else "passed")
+                    )
+                    self.assertEqual(got, want, args)
+                    self.assertEqual(report["edits_without_path"], pathless, args)
+
+    def test_text_output_shows_the_pattern(self) -> None:
+        self.write([user("直して"), assistant(edit())])
+        _, out, _ = run(str(self.tmp))
+        self.assertIn("編集のパスの正規表現 なし（すべての編集を数える）", out)
+        _, out, _ = run(str(self.tmp), "--edit-pattern", r"\.py$")
+        self.assertIn(
+            r"編集のパスの正規表現 \.py$（当たらない編集0件と、パスの取れない編集0件は数えない）",
+            out,
+        )
+
+
 class PeriodTest(LogCase):
     def records(self) -> list[dict]:
         # 日本時間で 11/19 23:30 / 11/20 00:30 / 11/21 10:00 の3つのターン
@@ -659,6 +968,8 @@ class FileTest(LogCase):
             ),
             "正規表現が読めない": (good, "--verify-pattern", "(pytest"),
             "正規表現が空": (good, "--verify-pattern", ""),
+            "編集の正規表現が読めない": (good, "--edit-pattern", "[py"),
+            "編集の正規表現が空": (good, "--edit-pattern", ""),
             "UTC との差の形が違う": (good, "--utc-offset", "9"),
             "文字数が0": (good, "--max-chars", "0"),
         }
@@ -726,27 +1037,48 @@ class FixtureTest(unittest.TestCase):
                 k: report["files"][k]
                 for k in ("total", "claude", "codex", "unknown", "subagent")
             },
-            {"total": 6, "claude": 2, "codex": 2, "unknown": 2, "subagent": 2},
+            {"total": 7, "claude": 2, "codex": 3, "unknown": 2, "subagent": 2},
         )
-        self.assertEqual((report["turns"], report["no_edit_turns"]), (11, 2))
-        rows = {
-            (row["period"], row["agent"]): (
-                row["edit_turns"],
-                row["unverified"],
-                row["failed"],
-                row["aborted"],
-            )
-            for row in report["summary"]
-        }
+        self.assertEqual((report["turns"], report["no_edit_turns"]), (15, 2))
         self.assertEqual(
-            rows,
+            summary_rows(report),
             {
-                ("before", "claude"): (3, 1, 1, 0),
-                ("before", "codex"): (1, 0, 0, 0),
-                ("before", "all"): (4, 1, 1, 0),
-                ("after", "claude"): (1, 1, 0, 1),
-                ("after", "codex"): (2, 1, 1, 1),
-                ("after", "all"): (3, 2, 1, 2),
+                ("before", "claude"): (3, 1, 1, 0, 0),
+                ("before", "codex"): (2, 0, 0, 0, 0),
+                ("before", "all"): (5, 1, 1, 0, 0),
+                ("after", "claude"): (1, 1, 0, 0, 1),
+                ("after", "codex"): (5, 3, 1, 1, 1),
+                ("after", "all"): (6, 4, 1, 1, 2),
+            },
+        )
+        self.assertIsNone(report["edit_pattern"])
+        self.assertIsNone(report["edits_without_path"])
+
+    def test_fixtures_with_edit_pattern(self) -> None:
+        code, report = run_json(
+            str(FIXTURES),
+            "--split-at",
+            "2026-11-20",
+            "--utc-offset",
+            "+09:00",
+            "--edit-pattern",
+            CODE_FILES,
+        )
+        self.assertEqual(code, tc.EXIT_FOUND)
+        self.assertEqual(report["edit_pattern"], CODE_FILES)
+        self.assertEqual(
+            (report["edits_outside_pattern"], report["edits_without_path"]), (2, 0)
+        )
+        self.assertEqual(report["no_edit_turns"], 4)
+        self.assertEqual(
+            summary_rows(report),
+            {
+                ("before", "claude"): (2, 0, 1, 0, 0),
+                ("before", "codex"): (2, 0, 0, 0, 0),
+                ("before", "all"): (4, 0, 1, 0, 0),
+                ("after", "claude"): (1, 1, 0, 0, 1),
+                ("after", "codex"): (4, 2, 1, 1, 1),
+                ("after", "all"): (5, 3, 1, 1, 2),
             },
         )
 
