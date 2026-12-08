@@ -99,6 +99,12 @@ CODEX_SKILL = ("<skill>", "</skill>")
 CODEX_SKILL_NAME = re.compile(r"<name>\s*(.*?)\s*</name>", re.DOTALL)
 CODEX_REQUEST_BEGIN = "## My request for Codex:"
 CODEX_EXCLUDED_SOURCES = frozenset({"exec", "mcp", "subagent", "internal"})
+CODEX_HUMAN_THREAD_SOURCE = "user"
+# Codex のデスクトップアプリが依頼の先頭に付ける札。公開のソースに無いので、ログで見た形に合わせる
+IN_APP_BROWSER = re.compile(
+    r"\s*<in-app-browser-context[\s>].*?</in-app-browser-context>", re.DOTALL
+)
+IN_APP_BROWSER_LABEL = "in_app_browser_context"
 SKILL_MD = re.compile(r"([^\s\"'/\\]+)[/\\]+SKILL\.md(?![\w.])")
 
 FENCE = re.compile(r"```.*?(?:```|\Z)", re.DOTALL)
@@ -141,6 +147,8 @@ class SourceStats:
     bad_lines: int = 0
     excluded: Counter = field(default_factory=Counter)
     sessions_by_source: Counter = field(default_factory=Counter)
+    sessions_by_thread_source: Counter = field(default_factory=Counter)
+    stripped: Counter = field(default_factory=Counter)
 
 
 @dataclass
@@ -428,6 +436,26 @@ def codex_source_label(source: object) -> str:
     return "other"
 
 
+def codex_thread_source_label(thread_source: object) -> str:
+    if thread_source is None:
+        return "none"
+    if isinstance(thread_source, str) and thread_source:
+        return thread_source
+    return "other"
+
+
+def strip_browser_context(texts: list[str]) -> tuple[list[str], bool]:
+    kept = []
+    stripped = False
+    for text in texts:
+        match = IN_APP_BROWSER.match(text)
+        if match:
+            stripped = True
+            text = text[match.end() :]
+        kept.append(text)
+    return kept, stripped
+
+
 def codex_skill_reads(payload: dict) -> list[str]:
     kind = payload.get("type")
     if kind == "function_call" and payload.get("name") != "apply_patch":
@@ -464,12 +492,19 @@ def scan_codex(scan: Scan, path: Path, records: list[tuple[int, object]]) -> int
                 session = payload["id"]
             label = codex_source_label(payload.get("source"))
             stats.sessions_by_source[label] += 1
-            excluded_session = label in CODEX_EXCLUDED_SOURCES
+            thread_source = payload.get("thread_source")
+            stats.sessions_by_thread_source[
+                codex_thread_source_label(thread_source)
+            ] += 1
+            excluded_session = label in CODEX_EXCLUDED_SOURCES or thread_source not in (
+                None,
+                CODEX_HUMAN_THREAD_SOURCE,
+            )
             continue
         if excluded_session or kind != "response_item":
             continue
         if payload.get("type") == "message" and payload.get("role") == "user":
-            texts = codex_texts(payload.get("content"))
+            texts, stripped = strip_browser_context(codex_texts(payload.get("content")))
             skills = [t for t in texts if has_marker(t, *CODEX_SKILL)]
             if skills:
                 stats.excluded["skill_fragment"] += 1
@@ -488,7 +523,8 @@ def scan_codex(scan: Scan, path: Path, records: list[tuple[int, object]]) -> int
             if CODEX_REQUEST_BEGIN in text:
                 text = text.split(CODEX_REQUEST_BEGIN, 1)[1]
             if not text.strip():
-                stats.excluded["no_text"] += 1
+                rule = f"injected:{IN_APP_BROWSER_LABEL}" if stripped else "no_text"
+                stats.excluded[rule] += 1
                 continue
             timestamp = (
                 record.get("timestamp")
@@ -504,11 +540,14 @@ def scan_codex(scan: Scan, path: Path, records: list[tuple[int, object]]) -> int
             )
             key = (CODEX, timestamp, request.text) if timestamp else None
             current = scan.add(key, request)
+            if stripped and current is request:
+                stats.stripped[IN_APP_BROWSER_LABEL] += 1
         elif current is not None:
             for skill in codex_skill_reads(payload):
                 current.mark(SKILL_MD_READ, skill)
     if not source_seen:
         stats.sessions_by_source["none"] += 1
+        stats.sessions_by_thread_source["none"] += 1
     return recognized
 
 
@@ -683,10 +722,8 @@ def requests_of(result: Result, source: str) -> list[Request]:
     return [r for r in result.requests if r.source == source]
 
 
-def codex_breakdown(stats: SourceStats) -> str:
-    return " / ".join(
-        f"{label} {count}" for label, count in sorted(stats.sessions_by_source.items())
-    )
+def breakdown(counter: Counter) -> str:
+    return " / ".join(f"{label} {count}" for label, count in sorted(counter.items()))
 
 
 def report_text(result: Result, args: argparse.Namespace) -> str:
@@ -706,10 +743,20 @@ def report_text(result: Result, args: argparse.Namespace) -> str:
             f" | {len(mine)} | {sum(1 for r in mine if r.signals)} |"
         )
     notes = [note for source in SOURCES for note in stats[source].notes]
-    if stats[CODEX].sessions_by_source:
+    codex = stats[CODEX]
+    if codex.sessions_by_source:
         notes.append(
-            f"Codex のセッションの source は {codex_breakdown(stats[CODEX])}"
+            f"Codex のセッションの source は {breakdown(codex.sessions_by_source)}"
             "（exec / mcp / subagent / internal のセッションの依頼は数えない）"
+        )
+        notes.append(
+            f"Codex のセッションの thread_source は {breakdown(codex.sessions_by_thread_source)}"
+            "（user と、thread_source の無いセッションの依頼だけを数える）"
+        )
+    if codex.stripped[IN_APP_BROWSER_LABEL]:
+        notes.append(
+            "先頭の in-app-browser-context の札を取り除いて数えた Codex の依頼は"
+            f"{codex.stripped[IN_APP_BROWSER_LABEL]}件"
         )
     if notes:
         lines.append("")
@@ -791,6 +838,10 @@ def report_json(result: Result, args: argparse.Namespace) -> str:
             sources[source]["sessions_by_source"] = dict(
                 sorted(s.sessions_by_source.items())
             )
+            sources[source]["sessions_by_thread_source"] = dict(
+                sorted(s.sessions_by_thread_source.items())
+            )
+            sources[source]["stripped"] = dict(sorted(s.stripped.items()))
     data = {
         "settings": {
             "threshold": args.threshold,

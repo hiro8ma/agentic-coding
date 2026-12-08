@@ -89,6 +89,11 @@ Codex は、AGENTS.md や環境の情報も user の役のメッセージとし�
 - `<skill>` で始まり `</skill>` で終わるものは、スキルの注入として数える（下の「スキルが使われたか」）
 - `## My request for Codex:` を含む依頼は、その前を落とす（`protocol/src/protocol.rs` の `strip_user_message_prefix` と同じ。Codex は依頼の前に置いた文脈をこの印で分ける）
 - 画像の前後に入る `<image>` / `</image>` / `<image name=...>` のブロックは、文として読まない（`protocol/src/models.rs`）
+- 要素の先頭に `<in-app-browser-context source="...">…</in-app-browser-context>` の札があれば、札を取り除き、残りを依頼の文にする。残りが空なら `injected:in_app_browser_context` として外す
+  - この札は公開のソースに無い。デスクトップアプリのログで見た形（同じ要素の先頭に札があり、閉じタグの後に人が打った文が続く）に合わせた
+  - 札の全体を注入として外すと、後ろの人の依頼まで落ちるので、上の表の「始まりと終わりの両方が合えば注入」とは分けた
+  - 閉じタグの無い札と、要素の先頭に無い札は取り除かない
+  - 取り除いた依頼の件数は、出力の注記と JSON の `stripped` に出す
 
 セッションの最初の `session_meta` の `payload.source` が `exec` / `mcp` / `subagent` / `internal` のセッションは、依頼を数えない
 
@@ -97,6 +102,14 @@ Codex は、AGENTS.md や環境の情報も user の役のメッセージとし�
 - `exec` は `codex exec` で、スクリプトや CI からも流せる。人が打った `codex exec` も数えない
 - `cli` / `vscode` / ほかの値 / `source` の無いセッションは数える
 - 出力に、セッションの数を `source` ごとに出す
+
+同じ `session_meta` の `payload.thread_source` が `user` でないセッションも、依頼を数えない
+`thread_source` の無いセッション（古い版）は数える
+
+- `thread_source` は `source` とは別のキーで、スレッドを何が始めたかを表す（`protocol/src/protocol.rs` の `SessionMeta` と `ThreadSource`）
+- 値は `user` / `subagent` / `guardian_review` / `memory_consolidation` と、それ以外の任意の文字列（`ThreadSource::Feature`）。ソースのテストには `automation` がある
+- デスクトップアプリの自動実行（Automations）のセッションは、`source` が `vscode` で `thread_source` が `automation` になり、`source` だけでは外れない。自動実行は同じ依頼の文を毎回送るので、外さないと上位の候補を占める
+- 出力に、セッションの数を `thread_source` ごとに出す
 
 同じ時刻で同じ本文の依頼は、2回目からを `duplicate` として数えない
 
@@ -188,9 +201,11 @@ $ python3 tools/repeat-scan/repeat_scan.py --claude tools/repeat-scan/fixtures/c
 | 道具 | 場所 | ファイル | 形の分からないファイル | 読めない圧縮のファイル | 読めないファイル | 数えた依頼 | スキルが使われた依頼 |
 |---|---|---|---|---|---|---|---|
 | Claude Code | tools/repeat-scan/fixtures/claude | 5 | 1 | 0 | 0 | 9 | 2 |
-| Codex | tools/repeat-scan/fixtures/codex | 2 | 0 | 0 | 0 | 3 | 2 |
+| Codex | tools/repeat-scan/fixtures/codex | 4 | 0 | 0 | 0 | 3 | 2 |
 
-- Codex のセッションの source は cli 1 / exec 1（exec / mcp / subagent / internal のセッションの依頼は数えない）
+- Codex のセッションの source は cli 1 / exec 1 / vscode 2（exec / mcp / subagent / internal のセッションの依頼は数えない）
+- Codex のセッションの thread_source は automation 2 / none 1 / user 1（user と、thread_source の無いセッションの依頼だけを数える）
+- 先頭の in-app-browser-context の札を取り除いて数えた Codex の依頼は1件
 
 近い依頼は、文字の bigram の Jaccard 0.4以上でまとめる
 3回以上で、2つ以上のセッションに出たまとまりのうち
@@ -216,6 +231,7 @@ $ python3 tools/repeat-scan/repeat_scan.py --claude tools/repeat-scan/fixtures/c
 | Codex | <skill> の注入（直前の依頼にスキルの印を付けた） | 1 |
 | Codex | 注入された文脈（AGENTS.md） | 1 |
 | Codex | 注入された文脈（environment_context） | 1 |
+| Codex | 注入された文脈（in_app_browser_context） | 1 |
 | Codex | 注入された文脈（turn_aborted） | 1 |
 
 ## 候補
@@ -235,6 +251,8 @@ $ python3 tools/repeat-scan/repeat_scan.py --claude tools/repeat-scan/fixtures/c
 
 - fixture の中では、次のように分かれる
   - 「PR の説明を書いて」は、Claude Code の2つのセッションと Codex の1つのセッションに出て、スキルが使われていないので候補になる。`codex exec` のセッションの同じ依頼は数えない
+  - 「昨日のエラーの件数を表にまとめて」は2つのセッションに3回出るが、`thread_source` が `automation` のセッションなので数えない
+  - Codex の「README の誤字を直して」は、先頭の in-app-browser-context の札を取り除いて数える。札だけのメッセージは外す
   - 「write the weekly report」は3回出るが、スラッシュコマンドの `/weekly-report` と `Skill` の `tool_use` があるので、スキルが使われたまとまりになる
   - 「テストを流して、落ちたら直して」は3回出るが、1つのセッションだけなので候補にしない
   - `dddddddd` で始まるファイルの1行目は、`aaaaaaaa` で始まるファイルの依頼を同じ `uuid` で写したもので、1回に数える
@@ -251,7 +269,7 @@ $ python3 tools/repeat-scan/repeat_scan.py --claude tools/repeat-scan/fixtures/c
 | キー | 中身 |
 |---|---|
 | `settings` | `threshold` / `min_count` / `min_sessions` / `min_chars` / `max_chars` |
-| `sources.claude` / `sources.codex` | `roots`（書いたとおりの場所）/ `notes` / `files` / `unknown_shape_files` / `compressed_unreadable_files` / `unreadable_files` / `bad_lines`（JSON として読めない行）/ `requests` / `skill_used_requests` / `excluded`（理由ごとの件数。Codex の注入は `injected:名前`）。Codex には `sessions_by_source` も足す |
+| `sources.claude` / `sources.codex` | `roots`（書いたとおりの場所）/ `notes` / `files` / `unknown_shape_files` / `compressed_unreadable_files` / `unreadable_files` / `bad_lines`（JSON として読めない行）/ `requests` / `skill_used_requests` / `excluded`（理由ごとの件数。Codex の注入は `injected:名前`）。Codex には `sessions_by_source` / `sessions_by_thread_source` / `stripped`（先頭の札を取り除いて数えた依頼の件数。`in_app_browser_context`）も足す |
 | `summary` | `candidates` / `skill_used_clusters` / `single_session_clusters` |
 | `candidates` | `count` / `sessions` / `by_source` / `first` / `last`（時刻）/ `representative` / `members`（`source` / `session` / `timestamp` / `text`） |
 
@@ -293,13 +311,16 @@ python3 tools/repeat-scan/repeat_scan.py --threshold 0.5 --min-count 4
 `--claude` か `--codex` を1つでも付けると、既定の場所は読まず、付けた場所だけを読む
 `~` は展開する
 
+既定の `--min-chars` では、「push して」「どういうこと？」のような短い相づちや確認も候補に出る
+スキルの候補を探すときは、`--min-chars 10` のように `--min-chars` を上げて絞る
+
 ## テスト
 
 ```bash
 python3 -m unittest discover -s tools/repeat-scan
 ```
 
-29件のテスト（103件のサブテスト）が、Python 3.9.6 / 3.14.8 / 3.15.0で通ることを確かめた
+33件のテスト（117件のサブテスト）が、Python 3.9.6 / 3.14.8 / 3.15.0で通ることを確かめた
 ruff check と ruff format も通した
 
 テストは一時のディレクトリにログを書き、HOME を空のディレクトリにして流す
@@ -308,8 +329,8 @@ fixture とテストのログは架空の内容で、キーの名前と値の種
 
 次のように実装を壊すと、テストが落ちることも確かめた
 壊すときは、リポジトリの外の写しで1か所ずつ壊し、このディレクトリの実装は変えていない
-Python 3.15.0では65通りのすべてで落ちた
-Python 3.9.6では、`compression.zstd` が無く、圧縮のログを読む側のテストが流れないので、表の圧縮の2通りが落ちず、63通りで落ちた
+Python 3.15.0では77通りのすべてで落ちた
+Python 3.9.6では、`compression.zstd` が無く、圧縮のログを読む側のテストが流れないので、表の圧縮の2通りが落ちず、75通りで落ちた
 
 | 壊したところ | 落ちたテスト |
 |---|---|
@@ -346,6 +367,18 @@ Python 3.9.6では、`compression.zstd` が無く、圧縮のログを読む側�
 | 画像の札を落とさない | 依頼の前の文脈と画像の札 |
 | exec のセッションも読む | README の出力の例 / Codex の source |
 | 辞書の source を名前にしない | Codex の source |
+| thread_source を見ない | 自動実行のスレッド / README の出力の例 / Codex の thread_source |
+| thread_source の無いセッションを外す | 場所の引数 / 圧縮のログ / 既定の場所 / 終了コード ほか10件 |
+| 知っている thread_source だけを外す | Codex の thread_source |
+| 文字列でない thread_source をそのまま名前にする | Codex の thread_source |
+| session_meta の無いセッションの thread_source を数えない | Codex の thread_source |
+| 札を取り除かない | 札を取り除く / README の出力の例 |
+| 札の閉じを求めない | 札を取り除く / 札を残す / README の出力の例 |
+| 要素の途中の札も取り除く | 札を残す |
+| 札だけの依頼を no_text にする | 札を取り除く / README の出力の例 |
+| 札を取り除いた件数を数えない | 札を取り除く / README の出力の例 |
+| thread_source の注記を出さない | README の出力の例 |
+| 札の注記を出さない | README の出力の例 |
 | 注入の印の大文字と小文字を区別する | Codex の注入 |
 | NFKC をしない | 正規化 |
 | フェンスのコードを落とさない | 正規化 |
@@ -362,7 +395,7 @@ Python 3.9.6では、`compression.zstd` が無く、圧縮のログを読む側�
 | 閾値ちょうどをまとめない | 閾値ちょうど |
 | 最初に閾値を超えたまとまりに入れる | いちばん近いまとまり |
 | 時刻の順に並べない | ファイルの順 |
-| --min-count の境界を1つずらす | 欄の分け方 / 終了コード / 日本語の言い換え / 文を切る ほか6件 |
+| --min-count の境界を1つずらす | 自動実行のスレッド / 欄の分け方 / 終了コード / 札を取り除く ほか8件 |
 | セッションの数を見ない | 欄の分け方 / README の出力の例 |
 | スキルが使われたまとまりも候補にする | 欄の分け方 / README の出力の例 |
 | 短い依頼を外さない | README の出力の例 / 短い依頼 |
@@ -371,12 +404,12 @@ Python 3.9.6では、`compression.zstd` が無く、圧縮のログを読む側�
 | 人の依頼が0件でも続ける | 入力の誤り |
 | 明示の場所にファイルが無くても続ける | 入力の誤り |
 | 無い既定の場所を誤りにする | 既定の場所 |
-| --claude を付けても既定の場所を読む | 場所の引数 / 欄の分け方 / 終了コード / 形の分からないファイル ほか10件 |
+| --claude を付けても既定の場所を読む | 場所の引数 / 自動実行のスレッド / 欄の分け方 / 終了コード ほか12件 |
 | 文を切らない | 文を切る |
 | JSON の文を切らない | 文を切る |
 | Python 3.14でも圧縮を読まない | 圧縮のログ |
 | 同じ名前の .jsonl があっても .zst を読む | 圧縮のログ |
-| 候補があっても0を返す | 欄の分け方 / 終了コード / 日本語の言い換え / 文を切る ほか1件 |
+| 候補があっても0を返す | 自動実行のスレッド / 欄の分け方 / 終了コード / 日本語の言い換え ほか2件 |
 | 閾値に0を受け付ける | 入力の誤り |
 
 ## 限界
@@ -407,6 +440,8 @@ Python 3.9.6では、`compression.zstd` が無く、圧縮のログを読む側�
 - `type` が文字列のレコードが1件でもあれば、形の分かるファイルに数える
   - Claude Code が user のレコードの形を変えても、形の分からないファイルは増えず、数えた依頼が減るだけになる
   - 本物のログで流したら、数えた依頼の件数と、外したレコードの表を見て、拾えているかを確かめる
+- Codex の自動実行や、アプリが足す文脈の札は、版によって形が変わる
+  - 新しい形が出たら、上位の候補に同じ文の大量の繰り返しが無いかを見る
 - Codex の `duplicate` は時刻と本文が同じものだけを除く。`session_meta` の `forked_from_id` などは見ない
 - Claude Code の記録は既定で30日で消えるので、それより前の回は数えない
 - 圧縮した Codex のログ（`.jsonl.zst`）は、Python 3.14以降の `compression.zstd` でだけ読む
@@ -418,8 +453,9 @@ Python 3.9.6では、`compression.zstd` が無く、圧縮のログを読む側�
 
 ## 確かめていないこと
 
-- 本物の `~/.claude/projects` と `~/.codex/sessions` での動き
+- 本物の `~/.claude/projects` と `~/.codex/sessions` での動きの全体
   - キーの名前と値の種類だけを本物のログから取り出してもらい、fixture とテストをそれに合わせた。本文の形（タグの種類、スラッシュコマンドの書き方）は、取り出してもらっていない
+  - 本物のログで1回流した結果から、Codex の自動実行のスレッドとアプリ内ブラウザーの札の扱いを足した。ほかの規則が漏れなく当たるかは確かめていない
 - Claude Code で
   - `[Request interrupted by user` で始まるレコードの形と、それが `isMeta` などで外れているか
   - `<command-message>` が `<command-name>` より先に来る版があるか。どちらの順でも読むようにした
@@ -428,7 +464,9 @@ Python 3.9.6では、`compression.zstd` が無く、圧縮のログを読む側�
 - Codex で
   - 古い版の rollout で、`<skill>` の注入が依頼より前に記録されるか（`e1bf98a` では後）
   - ログの圧縮が既定で有効か（`core/src/thread_store_builder.rs` は `compression_enabled` のときだけ動かす）
-  - デスクトップのアプリや IDE の拡張機能が `session_meta` の `source` に書く値
+  - デスクトップのアプリや IDE の拡張機能が `session_meta` の `source` と `thread_source` に書く値の一覧（自動実行の `vscode` と `automation` は本物のログで見た）
+  - `thread_source` が `tui_side_chat`（`protocol/src/protocol.rs` の `ThreadSource::TUI_SIDE_CHAT`）のような、人が打つかもしれない機能のスレッドも外す。人が打ったものかは確かめていない
+  - in-app-browser-context の札が、要素の途中や、別の要素として入る版があるか
   - 分岐したセッションの rollout に、元のセッションの依頼が写されるか
   - 古い版の、`type` と `payload` の封筒の無い rollout は、形の分からないファイルに数える。何月の版まで遡るかは確かめていない
 

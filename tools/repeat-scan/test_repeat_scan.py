@@ -70,12 +70,20 @@ def skill_use(name: str) -> dict:
     }
 
 
-def xmeta(session: str, source: object = "cli") -> dict:
+def xmeta(session: str, source: object = "cli", **extra: object) -> dict:
     """Codex の session_meta"""
     payload = {"id": session, "timestamp": ts(), "cwd": "/srv/app", "source": source}
     if source is None:
         del payload["source"]
+    payload.update(extra)
     return {"timestamp": ts(), "type": "session_meta", "payload": payload}
+
+
+BROWSER = (
+    '<in-app-browser-context source="https://example.com/cart">\n'
+    "<title>カート</title>\n"
+    "</in-app-browser-context>\n"
+)
 
 
 def xmsg(*texts: str, role: str = "user") -> dict:
@@ -476,6 +484,119 @@ class CodexRequestTest(LogCase):
                 self.assertEqual(
                     dict(scan.stats[rs.CODEX].sessions_by_source), {tc["label"]: 1}
                 )
+                path.unlink()
+
+    def test_threads_that_a_person_did_not_start_are_not_read(self) -> None:
+        testCases = {
+            "user": {"meta": {"thread_source": "user"}, "label": "user", "want": 1},
+            "thread_source の無い古い版": {"meta": {}, "label": "none", "want": 1},
+            "session_meta が無い": {"meta": None, "label": "none", "want": 1},
+            "automation": {
+                "meta": {"thread_source": "automation"},
+                "label": "automation",
+                "want": 0,
+            },
+            "guardian_review": {
+                "meta": {"thread_source": "guardian_review"},
+                "label": "guardian_review",
+                "want": 0,
+            },
+            "subagent": {
+                "meta": {"thread_source": "subagent"},
+                "label": "subagent",
+                "want": 0,
+            },
+            "memory_consolidation": {
+                "meta": {"thread_source": "memory_consolidation"},
+                "label": "memory_consolidation",
+                "want": 0,
+            },
+            "未知の文字列": {
+                "meta": {"thread_source": "some_feature"},
+                "label": "some_feature",
+                "want": 0,
+            },
+            "文字列でない値": {
+                "meta": {"thread_source": {"feature": "x"}},
+                "label": "other",
+                "want": 0,
+            },
+        }
+        for tn, tc in testCases.items():
+            with self.subTest(tn):
+                head = [] if tc["meta"] is None else [xmeta(tn, "vscode", **tc["meta"])]
+                path = self.codex(tn, [*head, xmsg("カートの合計を直して")])
+                scan = self.scan(claude=False, codex=True)
+                self.assertEqual(len(scan.requests), tc["want"])
+                self.assertEqual(
+                    dict(scan.stats[rs.CODEX].sessions_by_thread_source),
+                    {tc["label"]: 1},
+                )
+                path.unlink()
+
+    def test_automation_threads_do_not_become_a_candidate(self) -> None:
+        testCases = {
+            "automation": {"thread_source": "automation", "want": 0},
+            "比べるために user にする": {"thread_source": "user", "want": 1},
+        }
+        for tn, tc in testCases.items():
+            with self.subTest(tn):
+                report = "昨日のエラーの件数を表にまとめて"
+                meta = {"thread_source": tc["thread_source"]}
+                paths = [
+                    self.codex(
+                        "a1",
+                        [xmeta("a1", "vscode", **meta), xmsg(report), xmsg(report)],
+                    ),
+                    self.codex("a2", [xmeta("a2", "vscode", **meta), xmsg(report)]),
+                    self.codex(
+                        "u",
+                        [
+                            xmeta("u", "vscode", thread_source="user"),
+                            xmsg("カートの合計を直して"),
+                        ],
+                    ),
+                ]
+                code, data = self.run_json(claude=False, codex=True)
+                self.assertEqual(len(data["candidates"]), tc["want"])
+                self.assertEqual(code, rs.EXIT_FOUND if tc["want"] else rs.EXIT_NONE)
+                by_thread = data["sources"]["codex"]["sessions_by_thread_source"]
+                self.assertEqual(sum(by_thread.values()), 3)
+                self.assertEqual(by_thread["user"], 1 + 2 * (tc["want"]))
+                for path in paths:
+                    path.unlink()
+
+    def test_in_app_browser_context_is_cut_from_the_request(self) -> None:
+        self.codex(
+            "s1",
+            [xmeta("s1"), xmsg(BROWSER + "カートの送料を直して"), xmsg(BROWSER)],
+        )
+        self.codex("s2", [xmeta("s2"), xmsg("カートの送料を直して")])
+        self.codex("s3", [xmeta("s3"), xmsg("カートの送料を直して")])
+        _, data = self.run_json(claude=False, codex=True)
+        (candidate,) = data["candidates"]
+        self.assertEqual(
+            [m["text"] for m in candidate["members"]], ["カートの送料を直して"] * 3
+        )
+        codex = data["sources"]["codex"]
+        self.assertEqual(codex["stripped"], {"in_app_browser_context": 1})
+        self.assertEqual(codex["excluded"], {"injected:in_app_browser_context": 1})
+
+    def test_in_app_browser_context_is_kept_unless_it_opens_and_closes_at_the_start(
+        self,
+    ) -> None:
+        testCases = {
+            "閉じタグが無い": '<in-app-browser-context source="x">\nカートの送料を直して',
+            "要素の先頭に無い": "カートの送料を直して\n" + BROWSER.rstrip("\n"),
+            "似た名前の札": '<in-app-browser-contextual source="x">y</in-app-browser-contextual>\n'
+            "カートの送料を直して",
+        }
+        for tn, tc in testCases.items():
+            with self.subTest(tn):
+                path = self.codex(tn, [xmeta(tn), xmsg(tc)])
+                scan = self.scan(claude=False, codex=True)
+                self.assertEqual([r.text for r in scan.requests], [tc.strip()])
+                self.assertEqual(dict(scan.stats[rs.CODEX].stripped), {})
                 path.unlink()
 
     def test_compressed_rollouts(self) -> None:
