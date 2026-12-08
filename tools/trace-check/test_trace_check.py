@@ -14,6 +14,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -21,6 +22,9 @@ sys.path.insert(0, str(HERE))
 import trace_check as tc
 
 FIXTURES = HERE / "fixtures"
+COMPRESSED = HERE / "fixtures-compressed"
+PACKED_SESSION = "5e551011-0000-4000-8000-0000000b0001"
+NEEDS_ZSTD = unittest.skipUnless(tc._zstd, "compression.zstd は Python 3.14以降にある")
 SESSION = "5e551011-0000-4000-8000-0000000000aa"
 _IDS = itertools.count(1)
 
@@ -859,6 +863,176 @@ class EditPatternTest(LogCase):
         )
 
 
+class CompressedTest(LogCase):
+    """圧縮した Codex の記録（.jsonl.zst）は、Python 3.14以降でだけ読む"""
+
+    def copy_packed(self, name: str = "rollout-a.jsonl.zst") -> Path:
+        path = self.tmp / name
+        path.write_bytes(next(COMPRESSED.rglob("*.jsonl.zst")).read_bytes())
+        return path
+
+    def fixture_report(self) -> tuple[dict, str]:
+        args = (str(COMPRESSED), "--split-at", "2026-11-20", "--utc-offset", "+09:00")
+        _, report = run_json(*args)
+        _, out, _ = run(*args)
+        return report, out
+
+    @NEEDS_ZSTD
+    def test_compressed_fixture_is_read(self) -> None:
+        report, out = self.fixture_report()
+        files = report["files"]
+        self.assertEqual(
+            (
+                files["total"],
+                files["codex"],
+                files["compressed"],
+                files["compressed_unreadable"],
+            ),
+            (2, 2, 1, 0),
+        )
+        rows = summary_rows(report)
+        self.assertEqual(rows[("before", "codex")], (1, 1, 0, 0, 0))
+        self.assertEqual(rows[("after", "codex")], (1, 0, 0, 0, 0))
+        self.assertEqual(report["unverified"][0]["session"], PACKED_SESSION)
+        self.assertIn("圧縮された記録1ファイルを読んだ", out)
+
+    def test_compressed_fixture_without_zstd(self) -> None:
+        with mock.patch.object(tc, "_zstd", None):
+            report, out = self.fixture_report()
+        files = report["files"]
+        self.assertEqual(
+            (
+                files["total"],
+                files["codex"],
+                files["unknown"],
+                files["compressed"],
+                files["compressed_unreadable"],
+            ),
+            (2, 1, 0, 0, 1),
+        )
+        self.assertEqual(files["unknown_paths"], [])
+        rows = summary_rows(report)
+        self.assertEqual(rows[("before", "codex")], (0, 0, 0, 0, 0))
+        self.assertEqual(rows[("after", "codex")], (1, 0, 0, 0, 0))
+        self.assertIn("読めない圧縮1）", out)
+        self.assertIn(
+            "圧縮された記録1ファイルは、この Python では読めない（3.14以降で流す）", out
+        )
+
+    def test_plain_file_wins_over_its_compressed_twin(self) -> None:
+        plain = self.write([cx_meta(), cx_user("x"), cx_patch()], "rollout-a.jsonl")
+        self.copy_packed("rollout-a.jsonl.zst")
+        self.copy_packed("rollout-b.jsonl.zst")
+        self.assertEqual(
+            tc.directory_logs(self.tmp), [plain, self.tmp / "rollout-b.jsonl.zst"]
+        )
+        with mock.patch.object(tc, "_zstd", None):
+            _, report = run_json(str(self.tmp))
+        self.assertEqual(
+            (report["files"]["total"], report["files"]["compressed_unreadable"]), (2, 1)
+        )
+
+    def test_only_compressed_files_without_zstd(self) -> None:
+        path = self.copy_packed()
+        for args in ((str(self.tmp),), (str(path),)):
+            with self.subTest(args), mock.patch.object(tc, "_zstd", None):
+                code, out, err = run(*args)
+                self.assertEqual(code, tc.EXIT_ERROR)
+                self.assertEqual(out, "")
+                self.assertIn(
+                    "圧縮された記録1ファイルはこの Python では読めず（3.14以降で流す）",
+                    err,
+                )
+
+    @NEEDS_ZSTD
+    def test_compressed_file_given_directly(self) -> None:
+        path = self.copy_packed()
+        _, report = run_json(str(path), "--utc-offset", "+09:00")
+        self.assertEqual(
+            (report["files"]["codex"], report["files"]["compressed"]), (1, 1)
+        )
+        self.assertEqual(self.total(report)["unverified"], 1)
+
+    @NEEDS_ZSTD
+    def test_session_name_without_id_drops_both_suffixes(self) -> None:
+        path = self.tmp / "rollout-c.jsonl.zst"
+        meta = cx_meta()
+        del meta["payload"]["id"]
+        body = "".join(json.dumps(r) + "\n" for r in [meta, cx_user("x"), cx_patch()])
+        path.write_bytes(tc._zstd.compress(body.encode("utf-8")))
+        _, report = run_json(str(self.tmp))
+        self.assertEqual(report["unverified"][0]["session"], "rollout-c")
+
+    @NEEDS_ZSTD
+    def test_broken_compressed_files_are_unknown(self) -> None:
+        good = next(COMPRESSED.rglob("*.jsonl.zst")).read_bytes()
+        cases = {
+            "壊れた圧縮": b"\x28\xb5\x2f\xfd" + b"broken",
+            "途中で切れた圧縮": good[: len(good) // 2],
+        }
+        self.write([cx_meta(), cx_user("x"), cx_patch()], "rollout-ok.jsonl")
+        for name, blob in cases.items():
+            with self.subTest(name):
+                (self.tmp / "rollout-z.jsonl.zst").write_bytes(blob)
+                _, report = run_json(str(self.tmp))
+                self.assertEqual(
+                    (report["files"]["codex"], report["files"]["unknown"]), (1, 1)
+                )
+
+
+class ThreadSourceTest(LogCase):
+    """Codex の thread_source が user でないスレッドは、既定では数えない"""
+
+    def test_thread_sources(self) -> None:
+        missing = object()
+        cases = {
+            "キーが無い": (missing, True, {}),
+            "null": (None, True, {}),
+            "user": ("user", True, {}),
+            "automation": ("automation", False, {"automation": 1}),
+            "guardian_review": ("guardian_review", False, {"guardian_review": 1}),
+            "知らない文字列": ("nightly_digest", False, {"nightly_digest": 1}),
+            "subagent": ("subagent", None, {}),
+        }
+        for name, (value, counted, non_user) in cases.items():
+            meta = cx_meta()
+            if value is not missing:
+                meta["payload"]["thread_source"] = value
+            self.write([meta, cx_user("Fix it"), cx_patch()])
+            for flag in ((), ("--include-non-user-threads",)):
+                with self.subTest(name, flag=flag):
+                    _, report = run_json(str(self.tmp), *flag)
+                    want = bool(counted) or (counted is False and bool(flag))
+                    self.assertEqual(report["turns"], int(want))
+                    self.assertEqual(self.total(report)["unverified"], int(want))
+                    self.assertEqual(
+                        report["files"]["codex_non_user_threads"], non_user
+                    )
+                    self.assertEqual(report["files"]["subagent"], int(counted is None))
+
+    def test_first_session_meta_decides(self) -> None:
+        first = cx_meta()
+        first["payload"]["thread_source"] = "automation"
+        second = cx_meta()
+        second["payload"]["thread_source"] = "user"
+        _, report = self.check([first, second, cx_user("Fix it"), cx_patch()])
+        self.assertEqual(report["turns"], 0)
+
+    def test_text_output(self) -> None:
+        meta = cx_meta()
+        meta["payload"]["thread_source"] = "automation"
+        self.write([meta, cx_user("Fix it"), cx_patch()])
+        _, out, _ = run(str(self.tmp))
+        self.assertIn(
+            "Codex の人が始めていないスレッド1件（automation 1）は数えない（--include-non-user-threads で数える）",
+            out,
+        )
+        _, out, _ = run(str(self.tmp), "--include-non-user-threads")
+        self.assertIn(
+            "Codex の人が始めていないスレッド1件（automation 1）も数える", out
+        )
+
+
 class PeriodTest(LogCase):
     def records(self) -> list[dict]:
         # 日本時間で 11/19 23:30 / 11/20 00:30 / 11/21 10:00 の3つのターン
@@ -951,6 +1125,15 @@ class FileTest(LogCase):
         self.assertEqual(report["files"]["unknown"], 1)
         self.assertEqual(code, tc.EXIT_FOUND)
 
+    def test_log_stem(self) -> None:
+        cases = {
+            "圧縮": ("rollout-a.jsonl.zst", "rollout-a"),
+            "圧縮なし": ("rollout-a.jsonl", "rollout-a"),
+        }
+        for name, (file_name, want) in cases.items():
+            with self.subTest(name):
+                self.assertEqual(tc.log_stem(Path(file_name)), want)
+
     def test_input_errors(self) -> None:
         good = str(self.write([user("x")]))
         cases = {
@@ -1037,7 +1220,16 @@ class FixtureTest(unittest.TestCase):
                 k: report["files"][k]
                 for k in ("total", "claude", "codex", "unknown", "subagent")
             },
-            {"total": 7, "claude": 2, "codex": 3, "unknown": 2, "subagent": 2},
+            {"total": 9, "claude": 2, "codex": 5, "unknown": 2, "subagent": 2},
+        )
+        self.assertEqual(
+            report["files"]["codex_non_user_threads"],
+            {"automation": 1, "guardian_review": 1},
+        )
+        self.assertFalse(report["include_non_user_threads"])
+        self.assertEqual(
+            (report["files"]["compressed"], report["files"]["compressed_unreadable"]),
+            (0, 0),
         )
         self.assertEqual((report["turns"], report["no_edit_turns"]), (15, 2))
         self.assertEqual(
@@ -1053,6 +1245,21 @@ class FixtureTest(unittest.TestCase):
         )
         self.assertIsNone(report["edit_pattern"])
         self.assertIsNone(report["edits_without_path"])
+
+    def test_fixtures_with_non_user_threads(self) -> None:
+        _, report = run_json(
+            str(FIXTURES),
+            "--split-at",
+            "2026-11-20",
+            "--utc-offset",
+            "+09:00",
+            "--include-non-user-threads",
+        )
+        self.assertTrue(report["include_non_user_threads"])
+        self.assertEqual(report["turns"], 17)
+        rows = summary_rows(report)
+        self.assertEqual(rows[("after", "codex")], (7, 5, 1, 1, 1))
+        self.assertEqual(rows[("after", "all")], (8, 6, 1, 1, 2))
 
     def test_fixtures_with_edit_pattern(self) -> None:
         code, report = run_json(

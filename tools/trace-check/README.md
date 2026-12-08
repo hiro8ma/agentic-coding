@@ -112,8 +112,15 @@ python3 tools/trace-check/trace_check.py ~/.claude/projects ~/.codex/sessions --
 
 ### Codex のログ
 
-`~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl` を読む
+`~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl` と、圧縮した `rollout-*.jsonl.zst` を読む
 道具の名前と引数の形は、公開の openai/codex のソースで確かめた（下の「参照資料」）
+
+- Codex は、ログの圧縮が有効なとき、7日より古い rollout を `.jsonl.zst` に圧縮する
+- `.jsonl.zst` は、Python 3.14以降の標準の `compression.zstd` でだけ読む
+  - Python 3.13以前では読まず、件数を `files.compressed_unreadable` に出し、文字の出力に「圧縮された記録Nファイルは、この Python では読めない（3.14以降で流す）」の1行を出す
+  - 圧縮が壊れているか途中で切れているファイルは、形の分からないファイルに数える
+- ディレクトリを渡すと、下の `.jsonl` と `.jsonl.zst` を拾う。同じ名前の `.jsonl` があれば、`.jsonl.zst` は読まない（Codex も `.jsonl` を先に使う）
+- ファイルを直接渡したときは、`.jsonl.zst` も読む
 
 | 種類 | 記録 | 読むところ |
 |---|---|---|
@@ -167,6 +174,23 @@ JavaScript を実行して確かめるのではなく、文字列を読んで決
   - 先頭のブロックの `Script completed` / `Script failed` は、JavaScript の成否で、コマンドの成否ではないので使わない
   - `Script running with cell ID` で返り、続きを `wait` で受け取ったときは、`wait` の出力を読まない。`exec` の出力に `"exit_code"` が無ければ、結果の分からないに数える
 
+### Codex の人が始めていないスレッド
+
+Codex は、`session_meta` の `payload.thread_source` に、スレッドを始めたものを書く
+既定では、`thread_source` が `user` か、キーの無い（古い版の）セッションだけを数える
+
+| `thread_source` | 既定 | `--include-non-user-threads` |
+|---|---|---|
+| `user` / キーが無い / null | 数える | 数える |
+| `subagent` | サブエージェントのファイル（次の節）。数えない | 数えない |
+| `automation` / `guardian_review` / `memory_consolidation` / ほかの文字列 | 数えない | 数える |
+
+- Codex のソースでは、`ThreadSource` は `user` / `subagent` / `guardian_review` / `memory_consolidation` と、任意の文字列を受ける `Feature` を持つ。決まった間隔で流す自動実行は `Feature("automation")`
+- 自動実行のセッションの `source` は、人が IDE やアプリで始めたセッションと同じ値になることがあるので、`source` では分けられない
+- 人が始めたセッションではないので、指示ファイルやハーネスを変えた前後を見るときは混ぜない
+- 外したセッションの数は、`thread_source` ごとに `files.codex_non_user_threads` に出し、文字の出力にも1行を出す
+- 1つのファイルに `session_meta` が複数あるときは、最初のものの `thread_source` で決める
+
 ### サブエージェント
 
 主のエージェントのターンだけを数え、サブエージェントの編集も検証も、主のターンに入れない
@@ -182,17 +206,19 @@ JavaScript を実行して確かめるのではなく、文字列を読んで決
 
 `fixtures` に流した出力は次のとおり
 fixture は架空のセッションで、Claude Code と Codex のログのキーの形をまねて書いた
+圧縮した記録の fixture は、Python の版で読めるかが変わるので、別のディレクトリ `fixtures-compressed` に置いた
 
 ```text
 $ python3 tools/trace-check/trace_check.py tools/trace-check/fixtures --split-at 2026-11-20 --utc-offset +09:00
 # trace-check
 
-読んだファイル7件（Claude Code 2 / Codex 3 / 形の分からない2）
+読んだファイル9件（Claude Code 2 / Codex 5 / 形の分からない2）
 サブエージェントのファイル2件は数えない
 依頼のターン15件（うち編集の無いターン2件）
 検証のコマンドの正規表現 \b(pytest|go (test|vet)|make (test|check|lint|all-ci|ci)|(npm|pnpm|yarn|bun) (run )?test|cargo (test|clippy)|python3? -m (unittest|pytest)|ruff check|tsc|golangci-lint)\b
 編集のパスの正規表現 なし（すべての編集を数える）
 日付はUTC+09:00で切る
+Codex の人が始めていないスレッド2件（automation 1 / guardian_review 1）は数えない（--include-non-user-threads で数える）
 
 ## 集計
 
@@ -240,8 +266,8 @@ $ python3 tools/trace-check/trace_check.py tools/trace-check/fixtures --split-at
 
 | キー | 中身 |
 |---|---|
-| `verify_pattern` / `utc_offset` / `since` / `until` / `split_at` | 使った設定。`utc_offset` の null は、この端末のタイムゾーン |
-| `files` | `total` / `claude` / `codex` / `unknown`（形の分からない）/ `subagent` の件数と、`unknown_paths` |
+| `verify_pattern` / `utc_offset` / `since` / `until` / `split_at` / `include_non_user_threads` | 使った設定。`utc_offset` の null は、この端末のタイムゾーン |
+| `files` | `total` / `claude` / `codex` / `unknown`（形の分からない）/ `compressed_unreadable`（この Python で読めない圧縮）/ `subagent` の件数、読んだ圧縮の件数 `compressed`、`thread_source` ごとの人が始めていない Codex のセッションの数 `codex_non_user_threads`、`unknown_paths`。`total` は `claude` と `codex` と `unknown` と `compressed_unreadable` の和 |
 | `edit_pattern` / `edits_outside_pattern` / `edits_without_path` | 使った `--edit-pattern`（無ければ null）、当たらずに除いた編集の数、パスが取れずに除いた編集の数（`--edit-pattern` が無ければ null） |
 | `turns` / `no_edit_turns` / `duplicate_turns` / `undated_turns` | 数えたターン、うち編集の無いターン、別のファイルと重なって除いたターン、時刻が無く期間を決められずに除いたターン |
 | `summary` | 期間（`all` / `before` / `after`）とエージェント（`claude` / `codex` / `all`）ごとの `edit_turns` / `unverified` / `rate`（0から1。分母が0なら null）/ `failed` / `unknown_result` / `aborted` |
@@ -251,7 +277,7 @@ $ python3 tools/trace-check/trace_check.py tools/trace-check/fixtures --split-at
 |---|---|
 | 0 | 期間の中に、検証なしで終えたターンも、失敗のまま終えたターンもない |
 | 1 | どちらかがある |
-| 2 | パスが無い / `.jsonl` が1件も無い / 読んだファイルがすべて形の分からないファイル / 日付か `--utc-offset` か2つの正規表現か `--max-chars` の誤り / `--since` が `--until` より後 |
+| 2 | パスが無い / `.jsonl` も `.jsonl.zst` も1件も無い / 読んだファイルがすべて形の分からないファイルか、この Python で読めない圧縮のファイル / 日付か `--utc-offset` か2つの正規表現か `--max-chars` の誤り / `--since` が `--until` より後 |
 
 - 1行もキーの形が合わないファイルは「形の分からないファイル」に数え、パスを並べる
   - 合うファイルが1件でもあれば、残りは数えて続ける
@@ -268,7 +294,7 @@ python3 tools/trace-check/trace_check.py ~/.claude/projects --verify-pattern '\b
 
 | 引数 | 動き |
 |---|---|
-| `PATH` | ログのファイルか、その上のディレクトリ。ディレクトリは下の `.jsonl` をすべて読む。1つ以上が要る |
+| `PATH` | ログのファイル（`.jsonl` / `.jsonl.zst`）か、その上のディレクトリ。ディレクトリは下の `.jsonl` と `.jsonl.zst` をすべて読む。1つ以上が要る |
 | `--verify-pattern REGEX` | 検証のコマンドに当てる正規表現 |
 | `--edit-pattern REGEX` | 編集したファイルのパスに当てる正規表現。当たる編集だけを数える。既定はすべての編集 |
 | `--since YYYY-MM-DD` | この日以降のターンだけを数える（この日を含む） |
@@ -278,6 +304,7 @@ python3 tools/trace-check/trace_check.py ~/.claude/projects --verify-pattern '\b
 | `--json` | JSON で出す |
 | `--show-request` | 該当のターンの依頼の本文も出す |
 | `--max-chars N` | `--show-request` で出す文字数の上限。既定は60 |
+| `--include-non-user-threads` | Codex の `thread_source` が `user` でないスレッド（`automation` など）も数える |
 
 - ログの時刻は、末尾に `Z` の付いた UTC で書かれる前提にした
   - 日付は、既定ではこの端末のタイムゾーンで切る。日本時間の0時から9時の依頼が、UTC の前の日に入らないようにするため
@@ -292,63 +319,66 @@ python3 -m unittest discover -s tools/trace-check
 
 fixture とテストの記録は架空の内容で、日本語と英語の両方で書いた
 実在のセッションの文は写していない
-39件のテスト（108件のサブテスト）が Python 3.9.6と3.15.0で通り、ruff check と ruff format で確かめた
+51件のテスト（128件のサブテスト）が Python 3.15.0で通った
+Python 3.9.6では、圧縮を実際に読む4件を飛ばし、残りの47件が通った
+ruff check と ruff format でも確かめた
 
 次のように壊すと、テストが落ちることも確かめた
 壊した実装は、リポジトリの外の複製で試した
 
-58通り壊し、58通りでテストが落ちた（Python 3.15.0と3.9.6の両方）
+78通り壊し、Python 3.15.0では78通り、3.9.6では75通りでテストが落ちた
+3.9.6で落ちなかった3通りは、圧縮を実際に読んで確かめるテストでしか見分けられず、そのテストは `compression.zstd` の無い3.9.6では流れない
 
 | 壊したところ | 落ちたテスト |
 |---|---|
-| `isMeta` などのフラグを見ない | fixture の集計 / fixture の集計（`--edit-pattern`） / README の出力 / 依頼でない記録 |
+| `isMeta` などのフラグを見ない | fixture の集計 / fixture の集計（`--edit-pattern`） / fixture の集計（`--include-non-user-threads`） / README の出力 / 依頼でない記録 |
 | `origin` を見ない | 依頼でない記録 |
 | `origin` に `kind` が無ければ人の依頼に数える | 依頼でない記録 |
 | `scheduledTaskId` と `wakeupSource` を見ない | 依頼でない記録 |
-| `tool_result` の記録も依頼に数える | fixture の集計 / fixture の集計（`--edit-pattern`） / ターンの判定 / README の出力 / 依頼でない記録 / 依頼の記録 |
-| タグで始まる文も依頼に数える | fixture の集計 / fixture の集計（`--edit-pattern`） / README の出力 / 依頼でない記録 |
-| スラッシュコマンドを依頼に数えない | fixture の集計 / fixture の集計（`--edit-pattern`） / README の出力 / 依頼の記録 |
-| サブエージェントの記録も読む | fixture の集計 / fixture の集計（`--edit-pattern`） / README の出力 / サブエージェントの編集 / サブエージェントだけのファイル / サブエージェントの検証 |
-| Claude Code の中断の印を見ない | fixture の集計 / fixture の集計（`--edit-pattern`） / Claude Code の中断 / README の出力 |
+| `tool_result` の記録も依頼に数える | fixture の集計 / fixture の集計（`--edit-pattern`） / fixture の集計（`--include-non-user-threads`） / ターンの判定 / README の出力 / 依頼でない記録 / 依頼の記録 |
+| タグで始まる文も依頼に数える | fixture の集計 / fixture の集計（`--edit-pattern`） / fixture の集計（`--include-non-user-threads`） / README の出力 / 依頼でない記録 |
+| スラッシュコマンドを依頼に数えない | fixture の集計 / fixture の集計（`--edit-pattern`） / fixture の集計（`--include-non-user-threads`） / README の出力 / 依頼の記録 |
+| サブエージェントの記録も読む | fixture の集計 / fixture の集計（`--edit-pattern`） / fixture の集計（`--include-non-user-threads`） / README の出力 / サブエージェントの編集 / サブエージェントだけのファイル / サブエージェントの検証 |
+| Claude Code の中断の印を見ない | fixture の集計 / fixture の集計（`--edit-pattern`） / fixture の集計（`--include-non-user-threads`） / Claude Code の中断 / README の出力 |
 | `is_error` を見ない | fixture の集計 / fixture の集計（`--edit-pattern`） / ターンの判定 / README の出力 |
 | バックグラウンドの Bash も結果で決める | ターンの判定 |
-| 最初の編集から後を見る | fixture の集計 / fixture の集計（`--edit-pattern`） / `--edit-pattern` で数える編集 / ターンの判定 / README の出力 |
-| 編集の前の検証も数える | fixture の集計 / fixture の集計（`--edit-pattern`） / `--edit-pattern` で数える編集 / exec の中の順番 / ターンの判定 / README の出力 |
+| 最初の編集から後を見る | fixture の集計 / fixture の集計（`--edit-pattern`） / fixture の集計（`--include-non-user-threads`） / `--edit-pattern` で数える編集 / ターンの判定 / README の出力 |
+| 編集の前の検証も数える | fixture の集計 / fixture の集計（`--edit-pattern`） / fixture の集計（`--include-non-user-threads`） / `--edit-pattern` で数える編集 / exec の中の順番 / ターンの判定 / README の出力 |
 | 最初の検証で成否を決める | ターンの判定 |
-| 中断したターンも判定する | Codex の中断 / fixture の集計 / fixture の集計（`--edit-pattern`） / Claude Code の中断 / README の出力 |
+| 中断したターンも判定する | Codex の中断 / fixture の集計 / fixture の集計（`--edit-pattern`） / fixture の集計（`--include-non-user-threads`） / Claude Code の中断 / README の出力 |
 | `--split-at` の日を前に入れる | 日付の境目と UTC との差 |
 | UTC との差を使わず UTC で切る | `--since` と `--until` / 日付の境目と UTC との差 |
 | `--since` の日を含めない | `--since` と `--until` |
 | `--until` の日を含めない | `--since` と `--until` |
 | 時刻の無いターンも期間に入れる | 時刻の無いターン |
-| Codex の印の一覧を見ない | Codex の依頼でない文 / fixture の集計 / fixture の集計（`--edit-pattern`） / README の出力 |
+| Codex の印の一覧を見ない | Codex の依頼でない文 / fixture の集計 / fixture の集計（`--edit-pattern`） / fixture の集計（`--include-non-user-threads`） / README の出力 |
 | Codex のタグで囲んだ文を見ない | Codex の依頼でない文 |
 | Codex のタグを閉じなくても除く | 画像の札 |
-| シェルの `apply_patch` を編集に数えない | Codex の編集の形 / fixture の集計 / fixture の集計（`--edit-pattern`） / 編集のパス / README の出力 |
+| シェルの `apply_patch` を編集に数えない | Codex の編集の形 / fixture の集計 / fixture の集計（`--edit-pattern`） / fixture の集計（`--include-non-user-threads`） / 編集のパス / README の出力 |
 | `cd x &&` の後の `apply_patch` を見ない | Codex の編集の形 |
 | `\|` や `;` の後の `apply_patch` も編集に数える | Codex の編集の形 |
-| `bash -lc` の中を取り出さない | Codex の編集の形 / fixture の集計 / fixture の集計（`--edit-pattern`） / 編集のパス / README の出力 |
-| `exec_command` の `cmd` を読まない | Codex の依頼でない文 / Codex の編集の形 / fixture の集計 / fixture の集計（`--edit-pattern`） / README の出力 / Codex の検証と終了コード |
-| `local_shell_call` を読まない | fixture の集計 / fixture の集計（`--edit-pattern`） / README の出力 / Codex の検証と終了コード |
-| JSON の `metadata.exit_code` を読まない | fixture の集計 / fixture の集計（`--edit-pattern`） / README の出力 / Codex の検証と終了コード |
-| `Process exited with code` を読まない | fixture の集計 / fixture の集計（`--edit-pattern`） / README の出力 / Codex の検証と終了コード |
-| Codex のサブエージェントを除かない | Codex のサブエージェント / fixture の集計 / fixture の集計（`--edit-pattern`） / README の出力 |
-| Codex の `turn_aborted` を見ない | Codex の中断 / fixture の集計 / fixture の集計（`--edit-pattern`） / README の出力 |
+| `bash -lc` の中を取り出さない | Codex の編集の形 / fixture の集計 / fixture の集計（`--edit-pattern`） / fixture の集計（`--include-non-user-threads`） / 編集のパス / README の出力 |
+| `exec_command` の `cmd` を読まない | 圧縮の fixture を読む（3.14以降） / 圧縮の fixture を読めない / Codex の依頼でない文 / Codex の編集の形 / fixture の集計 / fixture の集計（`--edit-pattern`） / README の出力 / Codex の検証と終了コード |
+| `local_shell_call` を読まない | fixture の集計 / fixture の集計（`--edit-pattern`） / fixture の集計（`--include-non-user-threads`） / README の出力 / Codex の検証と終了コード |
+| JSON の `metadata.exit_code` を読まない | fixture の集計 / fixture の集計（`--edit-pattern`） / fixture の集計（`--include-non-user-threads`） / README の出力 / Codex の検証と終了コード |
+| `Process exited with code` を読まない | 圧縮の fixture を読む（3.14以降） / 圧縮の fixture を読めない / fixture の集計 / fixture の集計（`--edit-pattern`） / README の出力 / Codex の検証と終了コード |
+| Codex のサブエージェントを除かない | Codex のサブエージェント / fixture の集計 / fixture の集計（`--edit-pattern`） / fixture の集計（`--include-non-user-threads`） / README の出力 / `thread_source` の値 |
+| Codex の `turn_aborted` を見ない | Codex の中断 / fixture の集計 / fixture の集計（`--edit-pattern`） / fixture の集計（`--include-non-user-threads`） / README の出力 |
 | `uuid` の重なりを除かない | 重なった依頼 |
 | 該当があっても0を返す | exec の中のシェルの apply_patch / 読めない行 / `--verify-pattern` / Codex の編集の形 / fixture の集計 / fixture の集計（`--edit-pattern`） / ターンの判定 / 依頼の記録 / 形の分からないファイル |
 | 失敗のまま終えたターンを終了コードに入れない | ターンの判定 |
-| 形の分からないファイルだけでも0を返す | 形の分からないファイル |
+| 形の分からないファイルだけでも0を返す | 読めない圧縮だけ / 形の分からないファイル |
 | 依頼の本文をいつも出す | 一覧の欄 / 依頼の本文 |
 | 依頼の本文を切らない | 依頼の本文 |
 | 一覧を切らない | 長い一覧 |
 | `--since` と `--until` の逆転を受け付ける | 入力の誤り |
-| exec の `apply_patch` を編集に数えない | exec の終了コード / fixture の集計 / fixture の集計（`--edit-pattern`） / exec の中の順番 / 編集のパス / README の出力 |
-| exec の `exec_command` を読まない | exec の中のシェルの apply_patch / exec の終了コード / fixture の集計 / fixture の集計（`--edit-pattern`） / exec の中の順番 / README の出力 / 前の編集の後の exec の検証 |
-| exec の中の順番を見ず、編集を最後に置く | exec の終了コード / fixture の集計 / fixture の集計（`--edit-pattern`） / exec の中の順番 / README の出力 |
+| exec の `apply_patch` を編集に数えない | exec の終了コード / fixture の集計 / fixture の集計（`--edit-pattern`） / fixture の集計（`--include-non-user-threads`） / exec の中の順番 / 編集のパス / README の出力 |
+| exec の `exec_command` を読まない | exec の中のシェルの apply_patch / exec の終了コード / fixture の集計 / fixture の集計（`--edit-pattern`） / fixture の集計（`--include-non-user-threads`） / exec の中の順番 / README の出力 / 前の編集の後の exec の検証 |
+| exec の中の順番を見ず、編集を最後に置く | exec の終了コード / fixture の集計 / fixture の集計（`--edit-pattern`） / fixture の集計（`--include-non-user-threads`） / exec の中の順番 / README の出力 |
 | exec の `cmd` の文字列を読まず、いつも前後の文に当てる | exec の中のシェルの apply_patch |
 | exec の `cmd` の `apply_patch` を編集に数えない | exec の中のシェルの apply_patch |
 | exec の変数の `cmd` に、`input` の全体を当てる | exec の中の順番 |
-| exec の `exit_code` が複数でも最初を使う | exec の終了コード / fixture の集計 / fixture の集計（`--edit-pattern`） / README の出力 |
+| exec の `exit_code` が複数でも最初を使う | exec の終了コード / fixture の集計 / fixture の集計（`--edit-pattern`） / fixture の集計（`--include-non-user-threads`） / README の出力 |
 | exec の `exec_command` が複数でも `exit_code` を使う | exec の終了コード |
 | exec の最後の出力だけを読む | exec の終了コード |
 | exec の `null` の `exit_code` を数えない | exec の終了コード |
@@ -359,6 +389,26 @@ fixture とテストの記録は架空の内容で、日本語と英語の両方
 | JavaScript の文字列の `\n` でパスを切らない | fixture の集計（`--edit-pattern`） / 編集のパス |
 | 関数の `apply_patch` のパスを読まない | fixture の集計（`--edit-pattern`） / 編集のパス |
 | パスの取れない編集を数えない | `--edit-pattern` で数える編集 |
+| 圧縮のファイルを `compression.zstd` で開かない（3.9.6では落ちない） | 圧縮のファイルを直接渡す（3.14以降） / 圧縮の fixture を読む（3.14以降） / ID の無い圧縮のセッションの名前（3.14以降） |
+| ディレクトリの下の `.jsonl.zst` を拾わない | 壊れた圧縮（3.14以降） / 圧縮の fixture を読む（3.14以降） / 圧縮の fixture を読めない / 読めない圧縮だけ / 同じ名前の .jsonl と .jsonl.zst / ID の無い圧縮のセッションの名前（3.14以降） |
+| 同じ名前の `.jsonl` があっても `.jsonl.zst` を読む | 同じ名前の .jsonl と .jsonl.zst |
+| Python 3.13以前でも圧縮を読もうとする | 圧縮の fixture を読めない / 読めない圧縮だけ / 同じ名前の .jsonl と .jsonl.zst |
+| 読めない圧縮を形の分からないに数える | 圧縮の fixture を読めない |
+| 読めない圧縮の1行を出さない | 圧縮の fixture を読めない |
+| 読んだ圧縮の1行を出さない（3.9.6では落ちない） | 圧縮の fixture を読む（3.14以降） |
+| 読んだ圧縮に読めない圧縮も数える | 圧縮の fixture を読めない |
+| 壊れた圧縮と途中で切れた圧縮で止まる（3.9.6では落ちない） | 壊れた圧縮（3.14以降） |
+| 圧縮だけのときの誤りで圧縮に触れない | 読めない圧縮だけ |
+| セッションの名前から `.zst` だけを落とす | ファイル名からのセッションの名前 / 同じ名前の .jsonl と .jsonl.zst / ID の無い圧縮のセッションの名前（3.14以降） |
+| 人が始めていないスレッドも数える | 最初の `session_meta` / fixture の集計 / fixture の集計（`--edit-pattern`） / README の出力 / `thread_source` の値 |
+| `--include-non-user-threads` を見ない | fixture の集計（`--include-non-user-threads`） / `thread_source` の値 |
+| `thread_source` が `user` のスレッドも外す | 圧縮のファイルを直接渡す（3.14以降） / 圧縮の fixture を読む（3.14以降） / 圧縮の fixture を読めない / `thread_source` の値 |
+| `thread_source` の無いスレッドも外す | Codex の中断 / exec の中のシェルの apply_patch / Codex の依頼でない文 / Codex の編集の形 / exec の終了コード / fixture の集計 / fixture の集計（`--edit-pattern`） / fixture の集計（`--include-non-user-threads`） / 画像の札 / exec の中の順番 / README の出力 / Codex のセッション ID / ID の無い圧縮のセッションの名前（3.14以降） / `thread_source` の値 / 前の編集の後の exec の検証 / Codex の検証と終了コード |
+| 知らない `thread_source` を数える | `thread_source` の値 |
+| `subagent` を人が始めていないスレッドに数える | `thread_source` の値 |
+| 最後の `session_meta` で決める | 最初の `session_meta` |
+| 外したスレッドの数を出さない | fixture の集計 / README の出力 / 人が始めていないスレッドの出力 / `thread_source` の値 |
+| 外したスレッドの1行を出さない | README の出力 / 人が始めていないスレッドの出力 |
 
 ## 制約
 
@@ -380,6 +430,10 @@ fixture とテストの記録は架空の内容で、日本語と英語の両方
 - 同じケースを前後で走らせて比べる評価（`codex exec --json` / `claude plugin eval` など）とは別物
   - この道具の率は、行動が変わったかもしれないと気づくための記述にとどめる
 - 率の差が偶然かどうかは判定しない。件数が少ない期間の率は、1件で大きく動く
+- 前後比較では、前と後でどちらも記録が残っているかを先に見る
+  - Claude Code は、`cleanupPeriodDays`（既定30日）より古いセッションの記録を消す
+  - Codex は、7日より古い記録を `.jsonl.zst` に圧縮する。Python 3.13以前で流すと、前の期間の Codex の記録がほとんど抜ける
+  - `files.compressed_unreadable` が0でないときは、Python 3.14以降で流し直す
 
 ### 数え方の限界
 
@@ -417,6 +471,8 @@ fixture とテストの記録は架空の内容で、日本語と英語の両方
   - code mode の `exec` の、`tools.<名前>(` 以外の呼び出し方がどれだけあるか
   - `js`（`node_repl`）の引数の形と、ファイルを書き換えられるか
   - fork したセッションが前の記録を写すか
+  - ログの圧縮が既定で有効か（`core/src/thread_store_builder.rs` は、圧縮が有効なときだけ圧縮の処理を動かす）
+  - `thread_source` の `Feature` に入る、`automation` 以外の値
 
 ## 参照資料
 
@@ -442,6 +498,13 @@ Codex の記録の形は、openai/codex の main の commit `e1bf98a10c83` と�
   - [core/src/tools/code_mode/mod.rs](https://github.com/openai/codex/blob/e1bf98a10c839e1da5e8badc1921c2a9a4bedfbe/codex-rs/core/src/tools/code_mode/mod.rs)（`Script completed` / `Script failed` / `Script running with cell ID`）
   - [shell_spec.rs](https://github.com/openai/codex/blob/e1bf98a10c839e1da5e8badc1921c2a9a4bedfbe/codex-rs/core/src/tools/handlers/shell_spec.rs)（`exec_command` の結果の型の `exit_code`）
   - [core/src/session/mcp.rs](https://github.com/openai/codex/blob/e1bf98a10c839e1da5e8badc1921c2a9a4bedfbe/codex-rs/core/src/session/mcp.rs) と [ext/guardian-v2/src/async_scorer/observation.rs](https://github.com/openai/codex/blob/e1bf98a10c839e1da5e8badc1921c2a9a4bedfbe/codex-rs/ext/guardian-v2/src/async_scorer/observation.rs)（`js` は `node_repl` の接続の MCP の道具）
+- 圧縮した記録
+  - [rollout/src/compression.rs](https://github.com/openai/codex/blob/e1bf98a10c839e1da5e8badc1921c2a9a4bedfbe/codex-rs/rollout/src/compression.rs)（7日より古い rollout を `.jsonl.zst` にする `MIN_ROLLOUT_AGE`、同じ名前の `.jsonl` を先に使う `existing_rollout_path`）
+  - [core/src/thread_store_builder.rs](https://github.com/openai/codex/blob/e1bf98a10c839e1da5e8badc1921c2a9a4bedfbe/codex-rs/core/src/thread_store_builder.rs)（圧縮が有効なときだけ圧縮の処理を動かす）
+  - [Python の compression.zstd](https://docs.python.org/3/library/compression.zstd.html)（3.14で足された標準のモジュール）
+- 人が始めていないスレッド
+  - [protocol.rs](https://github.com/openai/codex/blob/e1bf98a10c839e1da5e8badc1921c2a9a4bedfbe/codex-rs/protocol/src/protocol.rs)（`enum ThreadSource` と、`SessionMeta` の `thread_source`、`Feature("automation")` のテスト）
+- [Claude Code の `.claude` ディレクトリ（Cleaned up automatically）](https://code.claude.com/docs/en/claude-directory#cleaned-up-automatically)（`cleanupPeriodDays` の既定30日）
 - [BOBA（arXiv 2611.02207）](https://arxiv.org/abs/2611.02207)（付録 F.6.4）
 - [Demystifying evals for AI agents（Anthropic）](https://www.anthropic.com/engineering/demystifying-evals-for-ai-agents)
 

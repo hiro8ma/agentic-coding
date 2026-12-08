@@ -7,7 +7,7 @@ Usage:
 Claude Code と Codex のセッションのログ（JSONL）を読み、人の依頼から次の依頼までを1つのターンにする。
 編集の道具を1回以上呼んだターンのうち、最後の編集の後に検証のコマンドが1回も流れていないものを数える。
 終了コードは、該当が無ければ0、あれば1、入力の誤りで数えられなければ2。
-Python 3.9以降の標準ライブラリだけで動く。
+Python 3.9以降の標準ライブラリだけで動く。圧縮した Codex のログ（.jsonl.zst）は Python 3.14以降でだけ読む。
 """
 
 from __future__ import annotations
@@ -20,6 +20,11 @@ import sys
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
+
+try:
+    from compression import zstd as _zstd
+except ImportError:
+    _zstd = None
 
 NAME = "trace-check"
 EXIT_OK = 0
@@ -98,6 +103,12 @@ PATCH_PATH = re.compile(
     r"\*\*\* (?:Add|Update|Delete) File: (.+?)(?=\\n|\\r|[\r\n\"'`]|$)"
 )
 JS_ESCAPES = {"n": "\n", "t": "\t", "r": "\r"}
+PLAIN_SUFFIX = ".jsonl"
+COMPRESSED_SUFFIX = ".jsonl.zst"
+# 壊れた圧縮のファイルは ZstdError、途中で切れたファイルは EOFError を出す
+READ_ERRORS = (OSError, EOFError, ValueError) + ((_zstd.ZstdError,) if _zstd else ())
+# Codex の thread_source のうち、人が始めたスレッドとして数える値。None はキーの無い古い版
+USER_THREAD_SOURCES = (None, "user")
 
 
 class CheckError(Exception):
@@ -128,8 +139,12 @@ class Turn:
 @dataclass
 class FileResult:
     path: Path
-    kind: str | None  # CLAUDE / CODEX / None（形の分からないファイル）
+    kind: (
+        str | None
+    )  # CLAUDE / CODEX / None（形の分からないファイルか、読めない圧縮のファイル）
     subagent: bool = False
+    compressed_unreadable: bool = False
+    thread_source: str | None = None
     turns: list[Turn] = field(default_factory=list)
     results: dict[str, bool | None] = field(default_factory=dict)
 
@@ -161,10 +176,27 @@ def parse_time(raw: object) -> datetime | None:
     return parsed
 
 
+def is_compressed(path: Path) -> bool:
+    return path.name.endswith(COMPRESSED_SUFFIX)
+
+
+def log_stem(path: Path) -> str:
+    for suffix in (COMPRESSED_SUFFIX, PLAIN_SUFFIX):
+        if path.name.endswith(suffix):
+            return path.name[: -len(suffix)]
+    return path.stem
+
+
+def open_log(path: Path):
+    if is_compressed(path):
+        return _zstd.open(path, "rt", encoding="utf-8", errors="replace")
+    return path.open(encoding="utf-8", errors="replace")
+
+
 def read_records(path: Path) -> list[dict]:
     records = []
     try:
-        with path.open(encoding="utf-8", errors="replace") as handle:
+        with open_log(path) as handle:
             for line in handle:
                 line = line.strip()
                 if not line:
@@ -175,7 +207,7 @@ def read_records(path: Path) -> list[dict]:
                     continue
                 if isinstance(record, dict):
                     records.append(record)
-    except OSError:
+    except READ_ERRORS:
         return []
     return records
 
@@ -274,7 +306,7 @@ def parse_claude(path: Path, records: list[dict]) -> FileResult:
             uuid = record.get("uuid")
             current = Turn(
                 CLAUDE,
-                session if isinstance(session, str) and session else path.stem,
+                session if isinstance(session, str) and session else log_stem(path),
                 parse_time(record.get("timestamp")),
                 text,
                 uuid=uuid if isinstance(uuid, str) else None,
@@ -513,6 +545,13 @@ def code_mode_exit_ok(outputs: list[object], shells: int) -> bool | None:
     return int(codes[0]) == 0
 
 
+def codex_thread_source(payload: dict) -> str | None:
+    value = payload.get("thread_source")
+    if value is None or isinstance(value, str):
+        return value
+    return json.dumps(value, ensure_ascii=False)
+
+
 def codex_is_subagent(payload: dict) -> bool:
     source = payload.get("source")
     if isinstance(source, dict) and "subagent" in source:
@@ -522,7 +561,8 @@ def codex_is_subagent(payload: dict) -> bool:
 
 def parse_codex(path: Path, records: list[dict]) -> FileResult:
     result = FileResult(path, CODEX)
-    session = path.stem
+    session = log_stem(path)
+    seen_meta = False
     current: Turn | None = None
     outputs: dict[str, list[object]] = {}
     code_mode_shells: dict[str, int] = {}
@@ -536,6 +576,9 @@ def parse_codex(path: Path, records: list[dict]) -> FileResult:
                 session = payload["id"]
             if codex_is_subagent(payload):
                 result.subagent = True
+            if not seen_meta:
+                result.thread_source = codex_thread_source(payload)
+            seen_meta = True
             continue
         if kind == "event_msg":
             if payload.get("type") == "turn_aborted" and current is not None:
@@ -625,12 +668,23 @@ def judge(
     return Judged(turn, "passed" if outcome else "failed", tool)
 
 
+def directory_logs(root: Path) -> list[Path]:
+    """下の .jsonl と .jsonl.zst を返す。同じ名前の .jsonl があれば .jsonl.zst は読まない"""
+    plain = {p for p in root.rglob("*" + PLAIN_SUFFIX) if p.is_file()}
+    packed = {
+        p
+        for p in root.rglob("*" + COMPRESSED_SUFFIX)
+        if p.is_file() and p.with_name(log_stem(p) + PLAIN_SUFFIX) not in plain
+    }
+    return sorted(plain | packed)
+
+
 def collect_files(paths: list[str]) -> list[Path]:
     files: list[Path] = []
     for raw in paths:
         path = Path(raw).expanduser()
         if path.is_dir():
-            files.extend(sorted(p for p in path.rglob("*.jsonl") if p.is_file()))
+            files.extend(directory_logs(path))
         elif path.is_file():
             files.append(path)
         else:
@@ -643,11 +697,13 @@ def collect_files(paths: list[str]) -> list[Path]:
             seen.add(key)
             unique.append(path)
     if not unique:
-        raise CheckError("読む .jsonl のファイルが無い")
+        raise CheckError("読む .jsonl / .jsonl.zst のファイルが無い")
     return unique
 
 
 def parse_file(path: Path) -> FileResult:
+    if is_compressed(path) and _zstd is None:
+        return FileResult(path, None, compressed_unreadable=True)
     records = read_records(path)
     kind = detect_kind(records)
     if kind == CLAUDE:
@@ -693,6 +749,16 @@ class Options:
     since: date | None
     until: date | None
     split_at: date | None
+    include_non_user_threads: bool = False
+
+
+def is_non_user_thread(result: FileResult) -> bool:
+    """サブエージェントのファイルは別に数えるので、ここには入れない"""
+    return (
+        result.kind == CODEX
+        and not result.subagent
+        and result.thread_source not in USER_THREAD_SOURCES
+    )
 
 
 def period_of(turn: Turn, opts: Options) -> str | None:
@@ -787,6 +853,8 @@ def build_report(
     pathless = 0
     outside = 0
     for result in parsed:
+        if is_non_user_thread(result) and not opts.include_non_user_threads:
+            continue
         for turn in result.turns:
             if turn.uuid is not None:
                 if turn.uuid in seen_requests:
@@ -809,9 +877,14 @@ def build_report(
                         outside += 1
     agents = [a for a in (CLAUDE, CODEX) if any(r.kind == a for r in parsed)]
     periods = ["before", "after"] if opts.split_at else ["all"]
+    non_user: dict[str, int] = {}
+    for result in parsed:
+        if is_non_user_thread(result):
+            non_user[result.thread_source] = non_user.get(result.thread_source, 0) + 1
     return {
         "verify_pattern": opts.verify.pattern,
         "edit_pattern": opts.edit.pattern if opts.edit else None,
+        "include_non_user_threads": opts.include_non_user_threads,
         "utc_offset": offset_text(opts.tz),
         "since": args.since,
         "until": args.until,
@@ -820,9 +893,20 @@ def build_report(
             "total": len(parsed),
             "claude": sum(r.kind == CLAUDE for r in parsed),
             "codex": sum(r.kind == CODEX for r in parsed),
-            "unknown": sum(r.kind is None for r in parsed),
+            "unknown": sum(
+                r.kind is None and not r.compressed_unreadable for r in parsed
+            ),
+            "compressed_unreadable": sum(r.compressed_unreadable for r in parsed),
+            "compressed": sum(
+                is_compressed(r.path) and not r.compressed_unreadable for r in parsed
+            ),
             "subagent": sum(r.subagent for r in parsed),
-            "unknown_paths": [str(r.path) for r in parsed if r.kind is None],
+            "codex_non_user_threads": dict(sorted(non_user.items())),
+            "unknown_paths": [
+                str(r.path)
+                for r in parsed
+                if r.kind is None and not r.compressed_unreadable
+            ],
         },
         "turns": len(judged),
         "no_edit_turns": sum(item.status == "no_edit" for _, item in judged),
@@ -886,7 +970,13 @@ def render_text(report: dict, opts: Options, args: argparse.Namespace) -> str:
         "",
         (
             f"読んだファイル{files['total']}件（Claude Code {files['claude']}"
-            f" / Codex {files['codex']} / 形の分からない{files['unknown']}）"
+            f" / Codex {files['codex']} / 形の分からない{files['unknown']}"
+            + (
+                f" / 読めない圧縮{files['compressed_unreadable']}"
+                if files["compressed_unreadable"]
+                else ""
+            )
+            + "）"
         ),
         f"サブエージェントのファイル{files['subagent']}件は数えない",
         f"依頼のターン{report['turns']}件（うち編集の無いターン{report['no_edit_turns']}件）",
@@ -900,6 +990,24 @@ def render_text(report: dict, opts: Options, args: argparse.Namespace) -> str:
         ),
         f"日付は{'UTC' + offset if offset else 'この端末のタイムゾーン'}で切る",
     ]
+    if files["compressed"]:
+        lines.append(f"圧縮された記録{files['compressed']}ファイルを読んだ")
+    if files["compressed_unreadable"]:
+        lines.append(
+            f"圧縮された記録{files['compressed_unreadable']}ファイルは、"
+            "この Python では読めない（3.14以降で流す）"
+        )
+    non_user = files["codex_non_user_threads"]
+    if non_user:
+        breakdown = " / ".join(f"{name} {count}" for name, count in non_user.items())
+        lines.append(
+            f"Codex の人が始めていないスレッド{sum(non_user.values())}件（{breakdown}）"
+            + (
+                "も数える"
+                if report["include_non_user_threads"]
+                else "は数えない（--include-non-user-threads で数える）"
+            )
+        )
     if report["duplicate_turns"]:
         lines.append(
             f"別のファイルと同じ依頼（uuid が同じ）のターン{report['duplicate_turns']}件は1回だけ数える"
@@ -956,7 +1064,10 @@ def build_parser() -> argparse.ArgumentParser:
         "paths",
         nargs="+",
         metavar="PATH",
-        help="セッションのログ（.jsonl）か、その上のディレクトリ。ディレクトリは下の .jsonl をすべて読む",
+        help=(
+            "セッションのログ（.jsonl / .jsonl.zst）か、その上のディレクトリ。"
+            "ディレクトリは下の .jsonl と .jsonl.zst をすべて読む"
+        ),
     )
     parser.add_argument(
         "--verify-pattern",
@@ -975,6 +1086,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--utc-offset",
         help="日付を切るときの UTC からの差（+09:00 など）。既定はこの端末のタイムゾーン",
+    )
+    parser.add_argument(
+        "--include-non-user-threads",
+        action="store_true",
+        help="Codex の thread_source が user でないスレッド（automation など）も数える",
     )
     parser.add_argument("--json", action="store_true", help="JSON で出す")
     parser.add_argument(
@@ -1021,6 +1137,7 @@ def options(args: argparse.Namespace) -> Options:
         since,
         until,
         parse_date(args.split_at, "--split-at"),
+        args.include_non_user_threads,
     )
 
 
@@ -1028,6 +1145,12 @@ def run(args: argparse.Namespace) -> int:
     opts = options(args)
     parsed = [parse_file(path) for path in collect_files(args.paths)]
     if all(result.kind is None for result in parsed):
+        packed = sum(result.compressed_unreadable for result in parsed)
+        if packed:
+            raise CheckError(
+                f"{len(parsed)}件のファイルのうち、圧縮された記録{packed}ファイルは"
+                "この Python では読めず（3.14以降で流す）、ほかは Claude Code と Codex のログの形でない"
+            )
         raise CheckError(
             f"読んだ{len(parsed)}件のファイルのどれも、Claude Code と Codex のログの形でない"
         )
