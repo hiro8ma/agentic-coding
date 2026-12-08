@@ -1,0 +1,39 @@
+{
+  "rules": [
+    {
+      "name": "依存の定義",
+      "paths": [
+        "go.mod",
+        "go.sum",
+        "package.json",
+        "package-lock.json",
+        "pnpm-lock.yaml",
+        "yarn.lock",
+        "pyproject.toml",
+        "uv.lock",
+        "requirements*.txt",
+        "Cargo.toml",
+        "Cargo.lock"
+      ]
+    },
+    {
+      "name": "DB の移行",
+      "paths": ["migrations/", "db/migrate/"]
+    },
+    {
+      "name": "CI の設定",
+      "paths": [".github/workflows/", ".github/actions/", ".gitlab-ci.yml"]
+    },
+    {
+      "name": "エージェントの設定",
+      "paths": [".claude/", ".codex/", ".agents/", "AGENTS.md", "CLAUDE.md", ".mcp.json"]
+    },
+    {
+      "name": "この道具の設定と実体",
+      "paths": [".github/escalation/"]
+    }
+  ],
+  "max_changed_files": 20,
+  "max_changed_lines": 400,
+  "max_binary_files": 0
+}
