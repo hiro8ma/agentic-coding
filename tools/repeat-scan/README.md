@@ -106,7 +106,7 @@ Codex は、AGENTS.md や環境の情報も user の役のメッセージとし�
 同じ `session_meta` の `payload.thread_source` が `user` でないセッションも、依頼を数えない
 `thread_source` の無いセッション（古い版）は数える
 
-- `thread_source` は `source` とは別のキーで、スレッドを何が始めたかを表す（`protocol/src/protocol.rs` の `SessionMeta` と `ThreadSource`）
+- `thread_source` は `source` とは別のキーで、ソースのコメントでは、スレッドの出どころの分析用の分類（`protocol/src/protocol.rs` の `SessionMeta` と `ThreadSource`）
 - 値は `user` / `subagent` / `guardian_review` / `memory_consolidation` と、それ以外の任意の文字列（`ThreadSource::Feature`）。ソースのテストには `automation` がある
 - デスクトップアプリの自動実行（Automations）のセッションは、`source` が `vscode` で `thread_source` が `automation` になり、`source` だけでは外れない。自動実行は同じ依頼の文を毎回送るので、外さないと上位の候補を占める
 - 出力に、セッションの数を `thread_source` ごとに出す
@@ -311,8 +311,9 @@ python3 tools/repeat-scan/repeat_scan.py --threshold 0.5 --min-count 4
 `--claude` か `--codex` を1つでも付けると、既定の場所は読まず、付けた場所だけを読む
 `~` は展開する
 
-既定の `--min-chars` では、「push して」「どういうこと？」のような短い相づちや確認も候補に出る
-スキルの候補を探すときは、`--min-chars 10` のように `--min-chars` を上げて絞る
+既定の `--min-chars`（4）では、「push して」「どういうこと？」のような短い相づちや確認も候補に出る（正規化した後はどちらも6文字）
+スキルの候補を探すときは、`--min-chars 8` のように上げて絞る
+上げるほど、「PR の説明を書いて」（正規化した後は9文字）のような短い本物の依頼も外れる
 
 ## テスト
 
