@@ -2,6 +2,7 @@
 
 リポジトリと利用者の設定を読み、コーディングエージェントのハーネスの部品を guide / sensor と computational / inferential の表に棚卸しする
 指示ファイルの規則のうち、登録された決定的な sensor の名前が出るものの割合も出す
+規則ごとに、いちばん新しい Why の日付と強調などの候補の語の種類を出し、ある日より前の Why しか無い規則を並べる
 Python 3.9以降の標準ライブラリだけで動く
 
 ## なぜ作ったか
@@ -91,6 +92,46 @@ Birgitta Böckeler 氏は、ハーネスの部品を2つの軸で分ける
 逆に、規則を止めている sensor でも、規則の文面にその名前がなければ数えない
 規則の本文か Why に sensor の名前を書いておくと、規則と仕組みの対応を後から辿れ、この道具でも数えられる
 
+## 規則の由来と強調などの候補
+
+前のモデルの失敗に合わせて足した規則は、今のモデルでは費用を増やすだけのことがある
+外すかどうかは、その規則がどのモデルのどの失敗を防いだか（由来）で決める
+git にある指示ファイルは `git blame` で由来を辿れるが、利用者の `~/.claude/CLAUDE.md` のように git に無いファイルでは、日付付きの Why の行が唯一の由来になる
+この節は、規則ごとに Why の日付と強調などの候補の語を並べ、由来を確かめる候補を絞る
+外すかどうかは決めない。決め方は `skills/context-audit/references/model-fit.md` に書いた
+
+規則ごとに次を出す
+
+| 欄 | 決め方 |
+|---|---|
+| Why | 規則が自分の Why を持てば「あり」、節の Why だけなら「節」、どちらも無ければ「なし」。`tools/rule-loops` の `why_scope` と同じ |
+| いちばん新しい Why の日付 | 規則の Why（「節」なら節の Why）から、年まで読める日付のいちばん新しいもの。日付の読み方は `tools/rule-loops` と同じで、年の無い `3/4` は年まで読めない日付とする |
+| 年まで読める日付の無い Why がある | 日付の無い Why か、年の無い日付だけの Why が1つでもあるか |
+| 候補の語 | 下の表の種類。規則の本文だけを読み、Why の中は読まない |
+
+候補の語は次のとおり
+種類の名前は、Anthropic の記事と監査の手順書の型（Boosters / Verification rituals / Reasoning scaffolds / Mis-calibrated sub-agents）に当てた
+
+| 種類 | 拾う語 |
+|---|---|
+| 強調 | `必ず`（`必ずしも` は除く）/ `絶対に` / `厳守` / `【重要】` / `重要:` / `決して` / `いかなる場合も` / 全部が大文字の `MUST` / `NEVER` / `ALWAYS` / `CRITICAL` / `IMPORTANT` / `!!` |
+| 検証の儀式 | `念のため` / `再確認` / `二重に確かめ`（確認 / チェック）/ `ダブルチェック` / `double-check` / `re-verify` / `verify twice` / `verify again` |
+| 推論の足場 | `ステップごとに` / `一歩ずつ考え` / `段階的に考え` / `step by step` / `take a deep breath` |
+| 委任の強制 | `必ず` / `常に` / `いつも` の後、40字以内の `に任せ` / `に委ね` / `に委任`（`へ` も）/ `always delegate` / `always hand` / `always spawn` / `fan out by default` |
+
+- インラインのコード（`` `MUST` `` など）の中は読まない。太字の `**` は外して読む
+- 小文字の `must` / `never` は普通の文にも出るので拾わない。英語の語は英数字と `_` の境界で区切る
+- 「〜は禁止」のような否定形は拾わない。理由と一緒に書く制約で、強調の語ではない
+- 節の規則は、節の中の箇条書きの行を除いて読む。同じ語を節と箇条書きで2回数えないため
+- 出力は件数と、行の位置と、種類だけにする。規則の本文は出さない
+
+`--before YYYY-MM-DD` を渡すと、その日より前の日付の Why しか無い規則を並べる
+
+- 並べるのは、Why（「節」なら節の Why）がすべて年まで読める日付を持ち、そのいちばん新しい日付が渡した日より前（同じ日は含めない）の規則
+- Why が無い規則と、年まで読める日付の無い Why がある規則は並べない。日付が分からない理由は、新しい理由かもしれないため
+- 渡す日は、その指示ファイルを今読むモデルが出た日にする。モデルの公開日は提供元の文書で確かめる
+- 並んだ規則は、外す候補ではなく、外す前に今のモデルで失敗が再現するかを確かめる候補である。Why が人の好みや業務の決まりを書いているなら、モデルが変わっても残す
+
 ## 確かめること
 
 部品のうち、決定的に確かめられる誤りを出す
@@ -133,7 +174,7 @@ skill の点検は次のように読む
 ## 出力
 
 fixture に流した出力の先頭は次のとおり
-この後に「skill の起動」と「サブエージェントの定義」の集計と、「確かめること」「部品」「hook」「許可と sandbox」の表が続く
+この後に「規則の由来と強調などの候補」「skill の起動」「サブエージェントの定義」の集計と、「確かめること」「部品」「hook」「許可と sandbox」の表が続く
 
 ```text
 # harness-inventory
@@ -169,12 +210,32 @@ fixture に流した出力の先頭は次のとおり
 - tools/harness-inventory/fixtures/repo/AGENTS.md:7「Keep commit messages under 72 characters」
 ```
 
+fixture に `--before 2025-06-01` を付けると、「規則の由来と強調などの候補」の節は次のようになる
+
+```text
+## 規則の由来と強調などの候補
+
+自分の Why がある規則3件 / 節の Why だけがある規則0件 / Why が無い規則4件
+Why のある規則のうち、どの Why にも年まで読める日付があるもの3件 / 年まで読める日付の無い Why があるもの0件
+強調などの候補の語がある規則0件
+候補の語は語の一致で拾った目安で、外すかどうかは由来で決める
+
+### 2025-06-01 より前の日付の Why しか無い規則1件
+
+| 場所 | Why | いちばん新しい Why の日付 | 候補の語 |
+|---|---|---|---|
+| tools/harness-inventory/fixtures/repo/AGENTS.md:5 | あり | 2025-05-06 | — |
+```
+
+候補の語がある規則があれば、同じ形の表を、集計の行のすぐ後に出す
+
 hook の表には、コマンドごとに登録されたイベントを並べる
 同じコマンドが多くのイベントに付いていれば、通知や記録の転送であることが多い
 2x2 の数は hook の役割をイベントで決めるので、こうした転送も sensor の hook に数える
 
-`--json` では、`quadrants`（2x2 の各欄）/ `outside` / `parts` / `hooks` / `permissions` / `instruction_files` / `rules` / `skills` / `agents` / `sensors` / `unnamed_sensors` / `findings` を出す
+`--json` では、`quadrants`（2x2 の各欄）/ `outside` / `parts` / `hooks` / `permissions` / `instruction_files` / `rules` / `origins` / `skills` / `agents` / `sensors` / `unnamed_sensors` / `findings` を出す
 `rules` の `backed_ratio` が、名前が出る規則の割合
+`origins` の `rules` が規則ごとの `file` / `line` / `why_scope` / `newest_why_date` / `undated_why` / `candidates`、`before_only` が `--before` で並べた規則、`candidate_kinds` が候補の語の種類ごとの規則の数
 `skills` の `total` / `user_only` / `background` が、`.claude/skills` の skill の数 / 起動を人に残すものの数 / 背景知識の数
 `agents` の `total` / `tools_listed` / `tools_omitted` / `model_listed` / `models` / `writable` が、`.claude/agents` の定義の数 / `tools` を書いているもの / 省いているもの / `model` を書いているもの / `model` の値ごとの数（`haiku` / `sonnet` / `opus` / `inherit` / `other`）/ 書く道具を使えるものの数
 
@@ -185,6 +246,7 @@ python3 tools/harness-inventory/harness_inventory.py .
 python3 tools/harness-inventory/harness_inventory.py --user .
 python3 tools/harness-inventory/harness_inventory.py --user
 python3 tools/harness-inventory/harness_inventory.py --json --user . > harness.json
+python3 tools/harness-inventory/harness_inventory.py --user --before 2026-01-01
 ```
 
 | 引数 | 動き |
@@ -193,9 +255,10 @@ python3 tools/harness-inventory/harness_inventory.py --json --user . > harness.j
 | `--user` | 利用者の設定（ホームの `.claude` / `.codex` など）も読む |
 | `--home DIR` | ホームとして読むディレクトリ。既定は利用者のホーム |
 | `--json` | JSON で出す |
+| `--before YYYY-MM-DD` | その日より前の日付の Why しか無い規則を並べる |
 
 終了コードは0
-読めないディレクトリを渡したときと、ROOT も `--user` も無いときだけ2
+読めないディレクトリを渡したとき、ROOT も `--user` も無いとき、`--before` の日付が `YYYY-MM-DD` の形でないか無い日のときだけ2
 
 ## テスト
 
@@ -204,7 +267,7 @@ python3 -m unittest discover -s tools/harness-inventory
 ```
 
 fixture は合成のリポジトリとホームで、実在の組織や人の情報と、本物の鍵は含まない
-35件のテストが Python 3.9.6と3.15.0で通り、ruff check と ruff format で確かめた
+42件のテストが Python 3.9.6と3.15.0で通り、ruff check と ruff format で確かめた
 
 次のように実装を壊すと、テストが落ちることも確かめた
 壊した実装は、リポジトリの外の複製で試した
@@ -264,6 +327,22 @@ fixture は合成のリポジトリとホームで、実在の組織や人の情
 | 定義の集計で最初のルートを落とす | 定義の数の集計 / 定義の model の集計 |
 | テキストの出力に「サブエージェントの定義」の節を出さない | 定義の model の集計 / fixture の定義 |
 | model の「その他」を `other` のまま出す | 定義の model の集計 |
+| `--before` の日と同じ日の Why も並べる | `--before` の並べ方 |
+| 1つの Why の中で古いほうの日付を取る | `--before` の並べ方 / fixture の由来 / いちばん新しい Why の日付 |
+| Why をまたいで古いほうの日付を取る | いちばん新しい Why の日付 |
+| 年の無い日付も、年まで読める日付と見る | いちばん新しい Why の日付 |
+| 節の規則が箇条書きの行の候補の語も読む | 節の規則は箇条書きの候補の語を数えない |
+| Why の中の候補の語も拾う | 候補の語 |
+| 全部が大文字の語を、大文字と小文字を問わずに拾う | 候補の語 |
+| インラインのコードを外さない | 候補の語 |
+| 太字の `**` を外さない | 候補の語 |
+| 日付の無い Why がある規則も `--before` で並べる | `--before` の並べ方 |
+| 節の Why を受け継がない | `--before` の並べ方 / いちばん新しい Why の日付 |
+| `必ずしも` も拾う | 候補の語 |
+| 理由と一緒に書く `禁止` も強調に数える | 候補の語 |
+| 委任の強制の語を見ない | 候補の語 |
+| 由来の出力に規則の見出しの欄を足す | 由来の出力は位置と種類だけ |
+| `--before` の日付の形を確かめない | `--before` の日付の形（3.15.0で落ちた。3.9.6の `date.fromisoformat` は `20250601` を受けないので、壊しても通る） |
 
 ## 限界
 
@@ -286,6 +365,9 @@ fixture は合成のリポジトリとホームで、実在の組織や人の情
 - サブエージェントの定義は `.claude/agents` の直下の `*.md` だけを読む。Claude Code の説明では、下のディレクトリの定義も読まれる
 - `description:` の次の行から字下げして値を書く形（YAML の複数行の plain scalar）は、値が空と読み、「description が無い」と誤って出す。`>` や `|` で始める形は読み違えない
 - `name` が `-` で始まる / `:` を含む / 256文字を超えるなど、Claude Code が定義を読み飛ばすほかの条件は点検しない
+- 節の Why は、節の中の Why を持たないすべての箇条書きに当てる。節の Why が1つの規則のことしか書いていなくても、ほかの規則の日付になる。手元の利用者の設定では、規則322件のうち91件が節の Why だけを持ち、`--before` で並ぶ数を大きく変えた
+- 候補の語は語の一致で拾う。「必ず」は和文では条件の普通の書き方でもあり、拾った語が強調として働いているかは決めない。一覧に無い言い回し（「よく確かめてから」など）と、固定の手順 / 狭い道具 / 時間を見せないといった、語では拾えない型は拾わない
+- Why の日付は、Why を書いた日でなく、Why に書いた出来事の日として読む。Why に古い出来事を後から書き足した場合も、その出来事の日になる
 
 ## 確かめていないこと
 
@@ -300,10 +382,12 @@ fixture は合成のリポジトリとホームで、実在の組織や人の情
 - キーだけで値の無い `description:`（YAML の null）を、Claude Code が `description` の無い定義と同じに扱うかも、説明に書かれていない。この道具は無いものとして読み、「読み込まない」と出す
 - 副作用の操作で拾った skill のうち、本当に外に出る操作をするものの割合（適合率）は、正解を付けたデータで測っていない
 - このリポジトリと手元の利用者の設定で試した。ほかの形のリポジトリでの動きは確かめていない
+- 候補の語で拾った規則のうち、外して今のモデルで結果が変わらないものの割合は測っていない。候補の語の一覧は、監査の手順書の Signals を和文に当てた目安で、手元の指示ファイルで数を見ただけである
 
 ## 参照資料
 
 - Birgitta Böckeler「[Harness engineering for coding agent users](https://martinfowler.com/articles/harness-engineering.html)」（martinfowler.com、2026-04-02）
+- Anthropic「[Unhobbling agent harnesses](https://claude.dev/blog/unhobbling-agent-harnesses/)」（2026-12-08）
 - [Claude Code の hooks](https://code.claude.com/docs/en/hooks)
 - [Claude Code の permissions](https://code.claude.com/docs/en/permissions)
 - [Claude Code のメモリと `.claude/rules/`](https://code.claude.com/docs/en/memory)

@@ -6,19 +6,22 @@ Usage:
     python3 harness_inventory.py --user ROOT       # 利用者の設定（ホームの .claude / .codex）も合わせて読む
     python3 harness_inventory.py --user            # 利用者の設定だけを読む
     python3 harness_inventory.py --json ROOT       # JSON で出す
+    python3 harness_inventory.py --before 2026-01-01 --user  # その日より前の Why しか無い規則を並べる
 
 guide は行動の前に導く部品、sensor は行動とその結果を確かめる部品。
 computational は決定的な検査、inferential は LLM の判断。
 指示ファイルの規則は tools/rule-loops と同じ数え方で数え、
 規則の本文か Why に、登録された決定的な sensor の名前が出るかを見る。
+規則ごとに、いちばん新しい Why の日付と、強調などの候補の語の種類も出す。
 
-終了コードは0。読めないパスを渡したときだけ2。
+終了コードは0。読めないパスか、形の違う日付を渡したときだけ2。
 Python 3.9以降の標準ライブラリだけで動く。
 """
 
 from __future__ import annotations
 
 import argparse
+import datetime
 import json
 import os
 import re
@@ -256,6 +259,60 @@ GENERIC_NAMES = {
 }
 GENERIC_DIRS = {"hooks", "scripts", "bin", "tools", "src", "lib"}
 
+BOOSTER = "強調"
+VERIFY_RITUAL = "検証の儀式"
+REASONING_SCAFFOLD = "推論の足場"
+DELEGATION_MANDATE = "委任の強制"
+CANDIDATE_KINDS = (BOOSTER, VERIFY_RITUAL, REASONING_SCAFFOLD, DELEGATION_MANDATE)
+_MUST_JA = r"必ず(?!しも)"
+CANDIDATES: tuple[tuple[str, re.Pattern[str]], ...] = (
+    (
+        BOOSTER,
+        re.compile(rf"{_MUST_JA}|絶対に|厳守|【重要】|重要[:：]|決して|いかなる場合も"),
+    ),
+    # 小文字の must / never は普通の文にも出るので、全部が大文字の語だけを拾う
+    (
+        BOOSTER,
+        re.compile(
+            r"(?<![A-Za-z])(?:MUST|NEVER|ALWAYS|CRITICAL|IMPORTANT)(?![A-Za-z])|!!"
+        ),
+    ),
+    (
+        VERIFY_RITUAL,
+        re.compile(r"念のため|再確認|二重に(?:確か|確認|チェック)|ダブルチェック"),
+    ),
+    (
+        VERIFY_RITUAL,
+        re.compile(
+            rf"{_A}(?:double-?check|re-?verify|verify (?:twice|again)){_Z}",
+            re.IGNORECASE,
+        ),
+    ),
+    (REASONING_SCAFFOLD, re.compile(r"ステップごとに|一歩ずつ考え|段階的に考え")),
+    (
+        REASONING_SCAFFOLD,
+        re.compile(
+            rf"{_A}step[- ]by[- ]step{_Z}|{_A}take a deep breath{_Z}", re.IGNORECASE
+        ),
+    ),
+    (
+        DELEGATION_MANDATE,
+        re.compile(
+            rf"(?:{_MUST_JA}|常に|いつも)[^。\n]{{0,40}}?[にへ](?:任せ|委ね|委任)"
+        ),
+    ),
+    (
+        DELEGATION_MANDATE,
+        re.compile(
+            rf"{_A}(?:always (?:delegate|hand|spawn)|fan out by default){_Z}",
+            re.IGNORECASE,
+        ),
+    ),
+)
+_CODE_SPAN = re.compile(r"`[^`\n]*`")
+_ISO_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+WHY_LABELS = {"rule": "あり", "section": "節", "none": "なし"}
+
 
 @dataclass
 class Root:
@@ -326,6 +383,16 @@ class Permissions:
 class Finding:
     where: str
     message: str
+
+
+@dataclass
+class RuleOrigin:
+    file: str
+    line: int
+    why_scope: str
+    newest_why_date: str | None
+    undated_why: bool
+    candidates: list[str]
 
 
 @dataclass
@@ -1265,26 +1332,119 @@ def rule_text(rule: rule_loops.Rule, owned: set[tuple[str, int]]) -> str:
     return normalize("\n".join(lines))
 
 
-def match_rules(
-    rules: list[rule_loops.Rule], sensors: list[Sensor]
-) -> list[list[Sensor]]:
+def section_items(
+    rules: list[rule_loops.Rule],
+) -> dict[tuple[str, int], set[tuple[str, int]]]:
+    """節ごとに、箇条書きの規則が持つ行を集める。節の規則からこの行を除いて読むため"""
     item_lines: dict[tuple[str, int], set[tuple[str, int]]] = {}
     for rule in rules:
         if rule.kind == "item":
             item_lines.setdefault(rule.section_key, set()).update(
                 (rule.file, no) for no, _ in rule.body
             )
+    return item_lines
+
+
+def owned_by_items(
+    rule: rule_loops.Rule, item_lines: dict[tuple[str, int], set[tuple[str, int]]]
+) -> set[tuple[str, int]]:
+    return item_lines.get(rule.section_key, set()) if rule.kind == "section" else set()
+
+
+def match_rules(
+    rules: list[rule_loops.Rule], sensors: list[Sensor]
+) -> list[list[Sensor]]:
+    item_lines = section_items(rules)
     patterns = [(sensor, [key_pattern(k) for k in sensor.keys]) for sensor in sensors]
     hits = []
     for rule in rules:
-        owned = (
-            item_lines.get(rule.section_key, set()) if rule.kind == "section" else set()
-        )
-        text = rule_text(rule, owned)
+        text = rule_text(rule, owned_by_items(rule, item_lines))
         hits.append(
             [sensor for sensor, pats in patterns if any(p.search(text) for p in pats)]
         )
     return hits
+
+
+def why_dates(whys: list[rule_loops.Why]) -> tuple[str | None, bool]:
+    """いちばん新しい年まで読める日付と、年まで読める日付の無い Why があるかを返す"""
+    newest: str | None = None
+    undated = False
+    for why in whys:
+        full = [
+            d for d in rule_loops.extract_dates(why.text()) if not d.startswith("-")
+        ]
+        if not full:
+            undated = True
+            continue
+        latest = max(full)
+        newest = latest if newest is None or latest > newest else newest
+    return newest, undated
+
+
+def candidate_kinds(lines: list[str]) -> list[str]:
+    """本文の行から、強調などの候補の語の種類を CANDIDATE_KINDS の順で返す"""
+    found: set[str] = set()
+    for line in lines:
+        plain = _CODE_SPAN.sub(" ", line).replace("**", "").replace("__", "")
+        found.update(kind for kind, pattern in CANDIDATES if pattern.search(plain))
+    return [kind for kind in CANDIDATE_KINDS if kind in found]
+
+
+def rule_origins(rules: list[rule_loops.Rule]) -> list[RuleOrigin]:
+    item_lines = section_items(rules)
+    sections = {r.section_key: r for r in rules if r.kind == "section"}
+    origins = []
+    for rule in rules:
+        whys = rule.whys
+        if rule.why_scope == "section" and rule.section_key in sections:
+            whys = sections[rule.section_key].whys
+        newest, undated = why_dates(whys)
+        owned = owned_by_items(rule, item_lines)
+        body = [text for no, text in rule.body if (rule.file, no) not in owned]
+        origins.append(
+            RuleOrigin(
+                rule.file,
+                rule.line,
+                rule.why_scope,
+                newest,
+                undated,
+                candidate_kinds(body),
+            )
+        )
+    return origins
+
+
+def dated_before(origin: RuleOrigin, before: datetime.date) -> bool:
+    """年まで読める日付のある Why だけを持ち、そのどれもが before より前か"""
+    return (
+        origin.newest_why_date is not None
+        and not origin.undated_why
+        and origin.newest_why_date < before.isoformat()
+    )
+
+
+def origin_json(
+    rules: list[rule_loops.Rule], before: datetime.date | None
+) -> dict[str, object]:
+    origins = rule_origins(rules)
+    with_why = [o for o in origins if o.why_scope != "none"]
+    flagged = [o for o in origins if o.candidates]
+    return {
+        "before": before.isoformat() if before else None,
+        "rules_with_why": sum(o.why_scope == "rule" for o in origins),
+        "rules_with_section_why_only": sum(o.why_scope == "section" for o in origins),
+        "rules_without_why": sum(o.why_scope == "none" for o in origins),
+        "dated": sum(not o.undated_why for o in with_why),
+        "undated": sum(o.undated_why for o in with_why),
+        "candidate_rules": len(flagged),
+        "candidate_kinds": {
+            kind: sum(kind in o.candidates for o in origins) for kind in CANDIDATE_KINDS
+        },
+        "rules": [asdict(o) for o in origins],
+        "before_only": [
+            asdict(o) for o in origins if before and dated_before(o, before)
+        ],
+    }
 
 
 def hook_sensors(hooks: list[Hook]) -> list[Sensor]:
@@ -1302,7 +1462,9 @@ def hook_sensors(hooks: list[Hook]) -> list[Sensor]:
     return sensors
 
 
-def build_report(roots: list[Root], home: Path) -> dict[str, object]:
+def build_report(
+    roots: list[Root], home: Path, before: datetime.date | None = None
+) -> dict[str, object]:
     inventories = [Scanner(root, home).scan() for root in roots]
     parts = [part for inv in inventories for part in inv.parts]
     hooks = [hook for inv in inventories for hook in inv.hooks]
@@ -1351,6 +1513,7 @@ def build_report(roots: list[Root], home: Path) -> dict[str, object]:
                 rule_json(rule, []) for rule, found in recurring if not found
             ],
         },
+        "origins": origin_json(rules, before),
         "skills": {
             "total": sum(inv.skills.total for inv in inventories),
             "user_only": sum(inv.skills.user_only for inv in inventories),
@@ -1511,6 +1674,8 @@ def render_markdown(report: dict[str, object]) -> str:
             for s in report["unnamed_sensors"]
         ]
 
+    out += render_origins(report["origins"])
+
     skills = report["skills"]
     if skills["total"]:
         out += ["", "## skill の起動", ""]
@@ -1612,12 +1777,67 @@ def render_markdown(report: dict[str, object]) -> str:
     return "\n".join(out) + "\n"
 
 
+def origin_rows(origins: list[dict[str, object]]) -> list[str]:
+    rows = [
+        "| 場所 | Why | いちばん新しい Why の日付 | 候補の語 |",
+        "|---|---|---|---|",
+    ]
+    for o in origins:
+        rows.append(
+            f"| {md(o['file'])}:{o['line']} | {WHY_LABELS[str(o['why_scope'])]} "
+            f"| {o['newest_why_date'] or '—'} | {' / '.join(o['candidates']) or '—'} |"
+        )
+    return rows
+
+
+def render_origins(origins: dict[str, object]) -> list[str]:
+    kinds = " / ".join(
+        f"{kind}{n}件" for kind, n in origins["candidate_kinds"].items() if n
+    )
+    out = ["", "## 規則の由来と強調などの候補", ""]
+    out.append(
+        f"自分の Why がある規則{origins['rules_with_why']}件 / 節の Why だけがある規則"
+        f"{origins['rules_with_section_why_only']}件 / Why が無い規則{origins['rules_without_why']}件"
+    )
+    out.append(
+        f"Why のある規則のうち、どの Why にも年まで読める日付があるもの{origins['dated']}件 / "
+        f"年まで読める日付の無い Why があるもの{origins['undated']}件"
+    )
+    out.append(
+        f"強調などの候補の語がある規則{origins['candidate_rules']}件"
+        + (f"（{kinds}）" if kinds else "")
+    )
+    out.append("候補の語は語の一致で拾った目安で、外すかどうかは由来で決める")
+    flagged = [o for o in origins["rules"] if o["candidates"]]
+    if flagged:
+        out += [""] + origin_rows(flagged)
+    if origins["before"]:
+        listed = origins["before_only"]
+        out += [
+            "",
+            f"### {origins['before']} より前の日付の Why しか無い規則{len(listed)}件",
+            "",
+        ]
+        out += origin_rows(listed) if listed else ["なし"]
+    return out
+
+
 def part_row(part: dict[str, object]) -> str:
     quadrant = (
         "2x2 の外" if part["role"] == OUTSIDE else f"{part['role']} / {part['method']}"
     )
     count = f"{part['count']}{part['unit']}"
     return f"| {part['layer']} | {quadrant} | {md(part['kind'])} | {md(part['where'])} | {count} | {md(part['note'])} |"
+
+
+def parse_date(value: str) -> datetime.date:
+    """YYYY-MM-DD だけを受ける。Python 3.11以降の fromisoformat は 20260101 なども通すため"""
+    try:
+        if _ISO_DATE.match(value):
+            return datetime.date.fromisoformat(value)
+    except ValueError:
+        pass
+    raise argparse.ArgumentTypeError(f"YYYY-MM-DD の形で渡す: {value}")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1632,6 +1852,13 @@ def main(argv: list[str] | None = None) -> int:
         "--home", default=None, help="ホームディレクトリ（既定は利用者のホーム）"
     )
     parser.add_argument("--json", action="store_true", help="JSON で出す")
+    parser.add_argument(
+        "--before",
+        type=parse_date,
+        default=None,
+        metavar="YYYY-MM-DD",
+        help="この日より前の日付の Why しか無い規則を並べる",
+    )
     args = parser.parse_args(argv)
     home = (
         Path(args.home).expanduser().resolve() if args.home else Path.home().resolve()
@@ -1651,7 +1878,7 @@ def main(argv: list[str] | None = None) -> int:
     if not home.is_dir():
         print(f"harness-inventory: ホームを読めない: {home}", file=sys.stderr)
         return 2
-    report = build_report(roots, home)
+    report = build_report(roots, home, args.before)
     if args.json:
         print(json.dumps(report, ensure_ascii=False, indent=2))
     else:

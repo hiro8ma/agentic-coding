@@ -79,6 +79,7 @@ gitにあるファイルは、公式の監査が`git blame`と`git log`で、行
 - 同じ規則に日付の違うWhyが2つ以上あり、新しい日付が今のモデルが出た後なら、今のモデルでも起きた根拠として残す
 
 規則ごとのWhyの有無と日付は、このリポジトリ（https://github.com/hiro8ma/agentic-coding）の`tools/rule-loops`で並べられる
+同じリポジトリの`tools/harness-inventory`に`--before YYYY-MM-DD`を渡すと、その日より前の日付のWhyしか無い規則の位置と、候補の語の種類を並べる
 
 ### 経緯を消すかの食い違い
 

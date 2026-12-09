@@ -7,6 +7,7 @@ Usage:
 from __future__ import annotations
 
 import contextlib
+import datetime
 import io
 import json
 import sys
@@ -31,9 +32,13 @@ def run(*args: str) -> tuple[int, str]:
     return code, out.getvalue()
 
 
-def fixture_report() -> dict:
+def fixture_report(before: datetime.date | None = None) -> dict:
     roots = [hi.Root("~", HOME, True), hi.Root("repo", REPO, False)]
-    return hi.build_report(roots, HOME)
+    return hi.build_report(roots, HOME, before)
+
+
+def origins_of(text: str) -> list[hi.RuleOrigin]:
+    return hi.rule_origins(hi.rule_loops.audit_text(text, "a.md"))
 
 
 def cell_kinds(items: list[dict]) -> dict[str, int]:
@@ -1058,7 +1063,204 @@ class SkillTest(unittest.TestCase):
         self.assertIn(".claude/skills の skill 2件", hi.render_markdown(report))
 
 
+class OriginTest(unittest.TestCase):
+    def test_newest_why_date_and_scope(self) -> None:
+        testCases = {
+            "自分の Why の新しいほうの日付を取る": {
+                "text": "- 規則\n  - **Why:** 2025-03-04 起きた。2025-06-02 また起きた\n",
+                "want": ("rule", "2025-06-02", False),
+            },
+            "Why が日付の順に並んでいなくても新しいほうを取る": {
+                "text": "- 規則\n  - **Why:** 2025-06-02 起きた\n  - **Why:** 2025-03-04 前にも起きた\n",
+                "want": ("rule", "2025-06-02", False),
+            },
+            "Why が無い": {"text": "- 規則\n", "want": ("none", None, False)},
+            "年の無い日付だけの Why は、年まで読める日付が無いとする": {
+                "text": "- 規則\n  - **Why:** 3/4 起きた\n",
+                "want": ("rule", None, True),
+            },
+            "日付の無い Why が混ざる": {
+                "text": "- 規則\n  - **Why:** 2025-01-02 起きた\n  - **Why:** 決まりだから\n",
+                "want": ("rule", "2025-01-02", True),
+            },
+            "節の Why を受け継ぐ": {
+                "text": "## 節\n\n**Why:** 2025-02-03 起きた\n\n- 規則\n",
+                "want": ("section", "2025-02-03", False),
+            },
+        }
+        for tn, tc in testCases.items():
+            with self.subTest(tn):
+                origin = origins_of(tc["text"])[-1]
+                self.assertEqual(
+                    (origin.why_scope, origin.newest_why_date, origin.undated_why),
+                    tc["want"],
+                )
+
+    def test_candidate_words(self) -> None:
+        testCases = {
+            "必ず は強調": {"text": "- 必ず PR を確かめる\n", "want": ["強調"]},
+            "必ずしも は拾わない": {"text": "- 必ずしも全部は読まない\n", "want": []},
+            "絶対に は強調": {"text": "- 絶対に鍵を書かない\n", "want": ["強調"]},
+            "絶対パス は拾わない": {"text": "- 絶対パスで書く\n", "want": []},
+            "【重要】は強調": {"text": "- 【重要】鍵を書かない\n", "want": ["強調"]},
+            "太字の 重要: も強調": {
+                "text": "- **重要**: 鍵を書かない\n",
+                "want": ["強調"],
+            },
+            "全部が大文字の MUST は強調": {
+                "text": "- You MUST run the tests\n",
+                "want": ["強調"],
+            },
+            "小文字の must は拾わない": {
+                "text": "- You must run the tests\n",
+                "want": [],
+            },
+            "理由と一緒に書く禁止は拾わない": {
+                "text": "- 鍵の直書きは禁止。漏れると取り消せないため\n",
+                "want": [],
+            },
+            "念のため再確認は検証の儀式": {
+                "text": "- 答える前に念のため再確認する\n",
+                "want": ["検証の儀式"],
+            },
+            "二重に確かめるは検証の儀式": {
+                "text": "- 結果を二重に確かめる\n",
+                "want": ["検証の儀式"],
+            },
+            "double-check は検証の儀式": {
+                "text": "- Double-check your work\n",
+                "want": ["検証の儀式"],
+            },
+            "ステップごとに考えては推論の足場": {
+                "text": "- ステップごとに考えてから答える\n",
+                "want": ["推論の足場"],
+            },
+            "step by step は推論の足場": {
+                "text": "- Think step by step\n",
+                "want": ["推論の足場"],
+            },
+            "必ず〜に任せるは強調と委任の強制": {
+                "text": "- 調査は必ずサブエージェントに任せる\n",
+                "want": ["強調", "委任の強制"],
+            },
+            "常に〜に委ねるは委任の強制": {
+                "text": "- 検索は常に別のエージェントに委ねる\n",
+                "want": ["委任の強制"],
+            },
+            "always delegate は委任の強制": {
+                "text": "- Always delegate searches\n",
+                "want": ["委任の強制"],
+            },
+            "インラインのコードの中は拾わない": {
+                "text": "- `MUST` と書かない\n",
+                "want": [],
+            },
+            "Why の中の語は拾わない": {
+                "text": "- 鍵を書かない\n  - **Why:** 2025-01-02 必ずと書いても漏れた\n",
+                "want": [],
+            },
+        }
+        for tn, tc in testCases.items():
+            with self.subTest(tn):
+                self.assertEqual(origins_of(tc["text"])[-1].candidates, tc["want"])
+
+    def test_section_rule_does_not_count_its_items(self) -> None:
+        text = "## 節\n\n節の説明\n\n- 必ず PR を確かめる\n- ほかの規則\n"
+        got = {o.line: o.candidates for o in origins_of(text)}
+        self.assertEqual(got, {1: [], 5: ["強調"], 6: []})
+
+    def test_before_lists_rules_with_only_older_reasons(self) -> None:
+        text = (
+            "- 古い理由だけ\n  - **Why:** 2025-01-02 起きた\n"
+            "- 新しい理由もある\n  - **Why:** 2025-01-02 起きた。2025-08-09 また起きた\n"
+            "- 日付の無い理由もある\n"
+            "  - **Why:** 2025-01-02 起きた\n  - **Why:** 決まりだから\n"
+            "- 理由が無い\n"
+            "- 境の日の理由\n  - **Why:** 2025-06-01 起きた\n"
+            "\n## 節\n\n**Why:** 2025-02-03 起きた\n\n- 節の理由だけ\n"
+        )
+        rules = hi.rule_loops.audit_text(text, "a.md")
+        listed = {
+            rule.title
+            for rule, origin in zip(rules, hi.rule_origins(rules))
+            if hi.dated_before(origin, datetime.date(2025, 6, 1))
+        }
+        self.assertEqual(listed, {"古い理由だけ", "節", "節の理由だけ"})
+
+    def test_fixture_origins(self) -> None:
+        origins = fixture_report(datetime.date(2025, 6, 1))["origins"]
+        self.assertEqual(
+            {
+                k: origins[k]
+                for k in (
+                    "rules_with_why",
+                    "rules_with_section_why_only",
+                    "rules_without_why",
+                    "dated",
+                    "undated",
+                    "candidate_rules",
+                )
+            },
+            {
+                "rules_with_why": 3,
+                "rules_with_section_why_only": 0,
+                "rules_without_why": 4,
+                "dated": 3,
+                "undated": 0,
+                "candidate_rules": 0,
+            },
+        )
+        self.assertEqual(
+            [(o["file"], o["line"]) for o in origins["before_only"]],
+            [("repo/AGENTS.md", 5)],
+        )
+        self.assertIsNone(fixture_report()["origins"]["before"])
+        self.assertEqual(fixture_report()["origins"]["before_only"], [])
+
+    def test_output_has_positions_and_kinds_but_no_rule_text(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            write(
+                base,
+                "AGENTS.md",
+                "- 必ず PR を確かめる\n  - **Why:** 2025-01-02 起きた\n",
+            )
+            report = hi.build_report(
+                [hi.Root("r", base, False)], base, datetime.date(2025, 6, 1)
+            )
+        origins = report["origins"]
+        self.assertEqual(
+            set(origins["rules"][0]),
+            {
+                "file",
+                "line",
+                "why_scope",
+                "newest_why_date",
+                "undated_why",
+                "candidates",
+            },
+        )
+        self.assertEqual(origins["candidate_kinds"]["強調"], 1)
+        section = hi.render_markdown(report).split("## 規則の由来と強調などの候補")[1]
+        section = section.split("\n## ")[0]
+        self.assertIn("| r/AGENTS.md:1 | あり | 2025-01-02 | 強調 |", section)
+        self.assertIn("より前の日付の Why しか無い規則1件", section)
+        self.assertNotIn("PR を確かめる", section)
+
+
 class MainTest(unittest.TestCase):
+    def test_before_needs_a_dash_separated_date(self) -> None:
+        testCases = {
+            "スラッシュ区切りは2": {"value": "2025/06/01"},
+            "区切りの無い形は2": {"value": "20250601"},
+            "無い日は2": {"value": "2025-02-30"},
+        }
+        for tn, tc in testCases.items():
+            with self.subTest(tn):
+                with self.assertRaises(SystemExit) as raised:
+                    run("--home", str(HOME), "--user", "--before", tc["value"])
+                self.assertEqual(raised.exception.code, 2)
+
     def test_exit_codes(self) -> None:
         testCases = {
             "fixture は0": {
@@ -1082,6 +1284,12 @@ class MainTest(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("本文か Why に出る規則4件（57.1%）", out)
         self.assertIn("## 確かめること", out)
+        self.assertNotIn("より前の日付の Why しか無い規則", out)
+        code, out = run(
+            "--json", "--home", str(HOME), "--user", "--before", "2025-06-01", str(REPO)
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out)["origins"]["before"], "2025-06-01")
 
 
 if __name__ == "__main__":
