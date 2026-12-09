@@ -96,6 +96,17 @@ gitに無いファイルでは、Whyの行が唯一の由来になる
 | 経緯を短い理由に縮める（日付と、何が起きたかの1行） | 由来の日付と失敗の種類 | 会話の文面や番号などの細部 |
 | そのまま残す | すべて | 読み込みのたびの費用。経緯の細部を、規則として当てはめられることがある |
 
+## 同じClaudeでもモデルとeffortで勧めが変わる
+
+外す勧めは、Opus 5以降の大きいモデルについてのもの
+同じAnthropicの文書でも、モデルとeffortによって逆の勧めがある
+
+- Haiku 5.5は、`low`と`medium`のeffortで、コーディングのエージェントに変更を確かめる段落を足すと確かめる回数が増え、性能も上がったと書く
+- Sonnet 5.5は、`low`のeffortで同じ段落を足すと確かめの抜けがまれになり、質は変わらず費用が少し増えると書く
+- Fable 5.2は、見せた予算の大きさで支出が変わり、`high`と`xhigh`のコーディングでは大きい予算の表示を外すと、同じ性能で費用が下がったと書く
+- Sonnet 5.5は、対話のセッションで道具の結果の後に毎回残量を足すと、利用者の割り込みの発言を注入と読み違えうるので、足さないよう書く
+- 外す前に、そのファイルを読むモデルと、使うeffortの節を読む
+
 ## Claude以外のモデルが読むファイル
 
 公式の監査の型と勧めは、Anthropicが自社のモデルに向けて書いたもの
@@ -103,6 +114,7 @@ gitに無いファイルでは、Whyの行が唯一の由来になる
 
 - Claude以外のモデルが読むファイルでは、型が当てはまるかを、そのモデルの提供元の文書（プロンプトの書き方の案内 / モデルの移行の案内）で確かめる
 - 確かめられなければ指摘を未確認とし、外す差分を出さない
+- 他社の今の文書には、逆を勧める箇所がある。OpenAIの最新のモデルの案内は、ターンを終える前に頼まれた作業を満たしたかを確かめさせる文を勧める。Googleの案内は、Gemini 3に強すぎる言い回しを避けるよう書く一方で、手順を固定した雛形や、MUSTと太字を使った雛形も載せる
 - Claudeと別のモデルが同じファイルを読む場合（`CLAUDE.md`を`AGENTS.md`へのリンクにしているなど）は、両方のモデルで確かめる。片方で要らない行が、もう片方の失敗を防いでいることがある
 
 ## 確かめ方
@@ -136,3 +148,8 @@ gitに無いファイルでは、Whyの行が唯一の由来になる
 
 - [Unhobbling agent harnesses](https://claude.dev/blog/unhobbling-agent-harnesses/)（Anthropic、2026-12-08）
 - [anthropics/skillsのclaude-api](https://github.com/anthropics/skills/tree/main/skills/claude-api)（記事がリンクしているスキル）
+- [Prompting Claude Haiku 5.5](https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-haiku-5-5)
+- [Prompting Claude Sonnet 5.5](https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-sonnet-5-5)
+- [Prompting Claude Fable 5.2](https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-fable-5-2)
+- [OpenAIのprompt guidance](https://developers.openai.com/api/docs/guides/prompt-guidance)
+- [GoogleのPrompt design strategies](https://ai.google.dev/gemini-api/docs/prompting-strategies)
