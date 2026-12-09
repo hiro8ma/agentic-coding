@@ -135,4 +135,4 @@ gitに無いファイルでは、Whyの行が唯一の由来になる
 ## 出典
 
 - [Unhobbling agent harnesses](https://claude.dev/blog/unhobbling-agent-harnesses/)（Anthropic、2026-12-08）
-- [anthropics/skillsのclaude-api](https://github.com/anthropics/skills/tree/main/skills/claude-api)（記事が監査のコマンドの出どころとして示すスキル）
+- [anthropics/skillsのclaude-api](https://github.com/anthropics/skills/tree/main/skills/claude-api)（記事がリンクしているスキル）
