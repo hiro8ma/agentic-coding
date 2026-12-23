@@ -7,6 +7,7 @@ Usage:
     python3 harness_inventory.py --user            # 利用者の設定だけを読む
     python3 harness_inventory.py --json ROOT       # JSON で出す
     python3 harness_inventory.py --before 2026-01-01 --user  # その日より前の Why しか無い規則を並べる
+    python3 harness_inventory.py --cloud --user ROOT  # クラウドのセッションに届くかを部品ごとに出す
 
 guide は行動の前に導く部品、sensor は行動とその結果を確かめる部品。
 computational は決定的な検査、inferential は LLM の判断。
@@ -33,6 +34,8 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "rule-loops"))
 
 import rule_loops
+
+import cloud_reach
 
 GUIDE = "guide"
 SENSOR = "sensor"
@@ -344,6 +347,7 @@ class Hook:
     script: str | None = None
     script_found: bool | None = None
     has_if: bool = False
+    background: bool = False
     keys: list[str] = field(default_factory=list)
 
     @property
@@ -424,6 +428,7 @@ class Inventory:
     instructions: list[tuple[str, Path]] = field(default_factory=list)
     skills: SkillCount = field(default_factory=SkillCount)
     agents: AgentCount = field(default_factory=AgentCount)
+    env: list[tuple[str, int]] = field(default_factory=list)
 
     def add(
         self,
@@ -707,6 +712,9 @@ class Scanner:
         self.scan_hooks(path, data.get("hooks"))
         if data.get("disableAllHooks") is True:
             self.finding(path, "disableAllHooks が true で、hook がすべて止まる")
+        env = data.get("env")
+        if isinstance(env, dict) and env:
+            self.inv.env.append((self.show(path), len(env)))
         perms = (
             data.get("permissions") if isinstance(data.get("permissions"), dict) else {}
         )
@@ -797,7 +805,15 @@ class Scanner:
     ) -> None:
         kind = entry.get("type") if isinstance(entry.get("type"), str) else "command"
         command = entry.get("command") if isinstance(entry.get("command"), str) else ""
-        hook = Hook(where, event, matcher, kind, "", has_if="if" in entry)
+        hook = Hook(
+            where,
+            event,
+            matcher,
+            kind,
+            "",
+            has_if="if" in entry,
+            background=entry.get("async") is True or entry.get("asyncRewake") is True,
+        )
         if kind in INFERENTIAL_HOOK_TYPES:
             prompt = entry.get("prompt") if isinstance(entry.get("prompt"), str) else ""
             hook.label = f"{kind}: {shorten(prompt, 30)}"
@@ -1462,8 +1478,117 @@ def hook_sensors(hooks: list[Hook]) -> list[Sensor]:
     return sensors
 
 
+CLOUD_PARTS = {
+    ("skill", ".claude/skills"): "skills",
+    ("コマンド", ".claude/commands"): "skills",
+    ("サブエージェント", ".claude/agents"): "skills",
+    ("レビュー役のサブエージェント", ".claude/agents"): "skills",
+    ("permissions の ask と deny", ".claude/settings.json"): "ask-deny",
+    ("検査を飛ばす許可（allow）", ".claude/settings.json"): "allow",
+    ("hook", ".claude/settings.json"): "hooks",
+    ("env の変数", ".claude/settings.json"): "env",
+    ("MCP サーバー", ".mcp.json"): "mcp",
+    ("指示ファイル", "CLAUDE.md"): "claude-md",
+    ("指示ファイル", ".claude/CLAUDE.md"): "claude-md",
+}
+
+
+def cloud_key(root: Root, kind: str, where: str) -> str | None:
+    """cloud_reach.REACH のキーを返す。Claude Code の設定でないものは None"""
+    rel = where[len(root.label.rstrip("/") or "/") :].lstrip("/")
+    if root.user:
+        return "user" if rel.startswith((".claude/", ".claude.json")) else None
+    if rel == ".claude/settings.local.json":
+        return "local-settings"
+    if (kind, rel) in CLOUD_PARTS:
+        return CLOUD_PARTS[(kind, rel)]
+    if rel == ".claude/settings.json":
+        return "other-settings"
+    if kind == "指示ファイル":
+        if rel.startswith(".claude/rules/"):
+            return "rules"
+        return {
+            "AGENTS.md": "agents-md",
+            "CLAUDE.md": "other-instructions",
+            "CLAUDE.local.md": "other-instructions",
+        }.get(Path(rel).name)
+    return None
+
+
+def cloud_report(inventories: list[Inventory]) -> dict[str, object]:
+    items: list[dict[str, object]] = []
+    skipped: dict[tuple[str, str], int] = {}
+
+    def add(
+        root: Root,
+        kind: str,
+        where: str,
+        count: int = 1,
+        unit: str = "件",
+        name: str = "",
+        event: str = "",
+        stops: tuple[str, str] = ("", ""),
+    ) -> None:
+        key = cloud_key(root, kind, where)
+        if key is None:
+            skipped[(kind, unit)] = skipped.get((kind, unit), 0) + count
+            return
+        reach = cloud_reach.REACH[key]
+        items.append(
+            {
+                "kind": kind,
+                "name": name,
+                "event": event,
+                "where": where,
+                "count": count,
+                "unit": unit,
+                "project_thread": reach.thread,
+                "single_session": reach.session,
+                "stops": stops[0],
+                "stops_reason": stops[1],
+                "note": reach.note,
+                "sources": list(reach.sources),
+            }
+        )
+
+    for inv in inventories:
+        for hook in inv.hooks:
+            stops = cloud_reach.hook_stops(hook.event, hook.type, hook.background)
+            name = f"{hook.event}「{hook.label}」"
+            add(inv.root, "hook", hook.source, 1, "本", name, hook.event, stops)
+        for shown, _ in inv.instructions:
+            add(inv.root, "指示ファイル", shown)
+        for where, count in inv.env:
+            add(inv.root, "env の変数", where, count)
+        for part in inv.parts:
+            if part.kind not in ("指示ファイル", "rules"):
+                add(inv.root, part.kind, part.where, part.count, part.unit)
+    return {
+        "checked": cloud_reach.CHECKED,
+        "items": sorted(items, key=cloud_order),
+        "skipped": [
+            {"kind": kind, "count": count, "unit": unit}
+            for (kind, unit), count in skipped.items()
+        ],
+    }
+
+
+def cloud_order(item: dict[str, object]) -> tuple[int, int, bool, int]:
+    """届かない部品のうち、操作を止めうる hook を先頭に置く。同じ順位なら読んだ順のまま"""
+    verdicts = (item["project_thread"], item["single_session"])
+    missing = verdicts.count(cloud_reach.MISSING)
+    if missing:
+        stops = (cloud_reach.CANNOT_TELL, cloud_reach.NEVER_STOPS, "")
+        holds = item["event"] in cloud_reach.HOLD_EVENTS
+        return 0, stops.index(str(item["stops"])), holds, -missing
+    return (1 if cloud_reach.UNDOCUMENTED in verdicts else 2), 0, False, 0
+
+
 def build_report(
-    roots: list[Root], home: Path, before: datetime.date | None = None
+    roots: list[Root],
+    home: Path,
+    before: datetime.date | None = None,
+    cloud: bool = False,
 ) -> dict[str, object]:
     inventories = [Scanner(root, home).scan() for root in roots]
     parts = [part for inv in inventories for part in inv.parts]
@@ -1493,7 +1618,7 @@ def build_report(
     mentioned = [r for r, found in zip(rules, hits) if r.structural and not found]
     recurring = [(r, found) for r, found in zip(rules, hits) if r.recurring]
 
-    return {
+    report: dict[str, object] = {
         "roots": [{"label": r.label, "user": r.user} for r in roots],
         "quadrants": quadrants(parts),
         "outside": cell([p for p in parts if p.role == OUTSIDE]),
@@ -1526,6 +1651,9 @@ def build_report(
         ],
         "findings": [asdict(f) for inv in inventories for f in inv.findings],
     }
+    if cloud:
+        report["cloud"] = cloud_report(inventories)
+    return report
 
 
 def hook_parts(inventories: list[Inventory]) -> list[Part]:
@@ -1591,6 +1719,7 @@ def quadrants(parts: list[Part]) -> dict[str, dict[str, list[dict[str, object]]]
 
 def hook_json(hook: Hook) -> dict[str, object]:
     data = asdict(hook)
+    del data["background"]
     data["role"] = hook.role
     data["method"] = hook.method
     return data
@@ -1777,6 +1906,45 @@ def render_markdown(report: dict[str, object]) -> str:
     return "\n".join(out) + "\n"
 
 
+def render_cloud(report: dict[str, object]) -> str:
+    cloud = report["cloud"]
+    out = ["# harness-inventory --cloud", ""]
+    out.append(
+        f"読んだルート{len(report['roots'])}件（{' / '.join(r['label'] for r in report['roots'])}）"
+    )
+    out += [
+        f"判定は、{cloud['checked']}に読んだ Claude Code の公式文書による",
+        "リポジトリの部品の判定は、commit して push 済みのファイルについてのもの",
+        "",
+        "| 部品 | 場所 | 件数 | プロジェクトのスレッド | 単独のクラウドのセッション | 操作を止める hook か | 条件と根拠 |",
+        "|---|---|---|---|---|---|---|",
+    ]
+    urls: list[str] = []
+    for item in cloud["items"]:
+        urls += [url for url in item["sources"] if url not in urls]
+        name = " ".join(str(v) for v in (item["kind"], item["name"]) if v)
+        stops = f"{item['stops']}（{item['stops_reason']}）" if item["stops"] else "—"
+        basis = item["note"] + "".join(
+            f"[{urls.index(url) + 1}]" for url in item["sources"]
+        )
+        out.append(
+            f"| {md(name)} | {md(item['where'])} | {item['count']}{item['unit']} "
+            f"| {item['project_thread']} | {item['single_session']} | {md(stops)} | {md(basis)} |"
+        )
+    if not cloud["items"]:
+        out.append("| なし | — | — | — | — | — | — |")
+    out += ["", *(f"- [{i}] {url}" for i, url in enumerate(urls, 1))]
+    out += [
+        f"- hook が止めるか {cloud_reach.HOOK_EVENTS_URL}",
+        "",
+        f"判定の対象外（Claude Code の設定でない部品）は {cell_text(cloud['skipped'])}",
+    ]
+    if report["findings"]:
+        out += ["", "## 確かめること", ""]
+        out += [f"- {f['where']} {f['message']}" for f in report["findings"]]
+    return "\n".join(out) + "\n"
+
+
 def origin_rows(origins: list[dict[str, object]]) -> list[str]:
     rows = [
         "| 場所 | Why | いちばん新しい Why の日付 | 候補の語 |",
@@ -1859,6 +2027,11 @@ def main(argv: list[str] | None = None) -> int:
         metavar="YYYY-MM-DD",
         help="この日より前の日付の Why しか無い規則を並べる",
     )
+    parser.add_argument(
+        "--cloud",
+        action="store_true",
+        help="クラウドのセッションに届くかを部品ごとに出す",
+    )
     args = parser.parse_args(argv)
     home = (
         Path(args.home).expanduser().resolve() if args.home else Path.home().resolve()
@@ -1878,9 +2051,11 @@ def main(argv: list[str] | None = None) -> int:
     if not home.is_dir():
         print(f"harness-inventory: ホームを読めない: {home}", file=sys.stderr)
         return 2
-    report = build_report(roots, home, args.before)
+    report = build_report(roots, home, args.before, args.cloud)
     if args.json:
         print(json.dumps(report, ensure_ascii=False, indent=2))
+    elif args.cloud:
+        print(render_cloud(report), end="")
     else:
         print(render_markdown(report), end="")
     return 0

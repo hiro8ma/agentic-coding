@@ -1248,6 +1248,165 @@ class OriginTest(unittest.TestCase):
         self.assertNotIn("PR を確かめる", section)
 
 
+class CloudTest(unittest.TestCase):
+    def test_reach_by_part(self) -> None:
+        hook = {"type": "command", "command": "python3 guard.py"}
+        config = json.dumps(
+            {
+                "hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [hook]}]},
+                "permissions": {"allow": ["Bash(ls:*)"], "deny": ["Bash(rm:*)"]},
+                "env": {"SAMPLE_MODE": "sample-value"},
+                "sandbox": {"enabled": True},
+            }
+        )
+        servers = json.dumps({"mcpServers": {"docs": {}}})
+        skill = skill_md("name: s\ndescription: d\n", "x")
+        yes, no, unknown = "届く", "届かない", "公式文書に記載なし"
+        with tempfile.TemporaryDirectory() as tmp:
+            base, home = Path(tmp) / "repo", Path(tmp) / "home"
+            for rel, text in {
+                "CLAUDE.md": "x",
+                "sub/CLAUDE.md": "x",
+                "CLAUDE.local.md": "x",
+                "AGENTS.md": "x",
+                "GEMINI.md": "x",
+                ".claude/rules/go.md": "x",
+                ".claude/skills/s/SKILL.md": skill,
+                ".agents/skills/s/SKILL.md": skill,
+                ".claude/settings.json": config,
+                ".claude/settings.local.json": config,
+                ".mcp.json": servers,
+            }.items():
+                write(base, rel, text)
+            for rel, text in {
+                ".claude/CLAUDE.md": "x",
+                ".claude/rules/go.md": "x",
+                ".claude/skills/s/SKILL.md": skill,
+                ".claude/settings.json": config,
+                ".claude.json": servers,
+                ".codex/AGENTS.md": "x",
+            }.items():
+                write(home, rel, text)
+            roots = [hi.Root("~", home, True), hi.Root("r", base, False)]
+            report = hi.build_report(roots, home, cloud=True)
+        got = {
+            (i["kind"], i["where"]): (i["project_thread"], i["single_session"])
+            for i in report["cloud"]["items"]
+        }
+        allow, deny = "検査を飛ばす許可（allow）", "permissions の ask と deny"
+        settings_kinds = ("hook", allow, deny, "env の変数", "sandbox")
+        self.assertEqual(
+            got,
+            {
+                ("指示ファイル", "r/CLAUDE.md"): (yes, yes),
+                ("指示ファイル", "r/.claude/rules/go.md"): (yes, yes),
+                ("skill", "r/.claude/skills"): (yes, yes),
+                ("hook", "r/.claude/settings.json"): (no, yes),
+                (deny, "r/.claude/settings.json"): (no, yes),
+                (allow, "r/.claude/settings.json"): (no, no),
+                ("env の変数", "r/.claude/settings.json"): (no, yes),
+                ("sandbox", "r/.claude/settings.json"): (unknown, unknown),
+                ("MCP サーバー", "r/.mcp.json"): (no, yes),
+                ("指示ファイル", "r/AGENTS.md"): (unknown, unknown),
+                ("指示ファイル", "r/sub/CLAUDE.md"): (unknown, unknown),
+                ("指示ファイル", "r/CLAUDE.local.md"): (unknown, unknown),
+                **{
+                    (kind, where): (no, no)
+                    for kind in settings_kinds
+                    for where in (
+                        "r/.claude/settings.local.json",
+                        "~/.claude/settings.json",
+                    )
+                },
+                ("指示ファイル", "~/.claude/CLAUDE.md"): (no, no),
+                ("指示ファイル", "~/.claude/rules/go.md"): (no, no),
+                ("skill", "~/.claude/skills"): (no, no),
+                ("MCP サーバー", "~/.claude.json"): (no, no),
+            },
+        )
+        self.assertEqual(
+            cell_kinds(report["cloud"]["skipped"]), {"指示ファイル": 2, "skill": 1}
+        )
+        self.assertNotIn("SAMPLE_MODE", json.dumps(report))
+        self.assertNotIn("sample-value", json.dumps(report))
+
+    def test_hook_that_may_stop(self) -> None:
+        testCases = {
+            "PreToolUse の command は中身を読まないので決めない": {
+                "event": "PreToolUse",
+                "entry": {"type": "command", "command": "guard"},
+                "want": "判定できない",
+            },
+            "UserPromptSubmit は guide でも止められる": {
+                "event": "UserPromptSubmit",
+                "entry": {"type": "command", "command": "guard"},
+                "want": "判定できない",
+            },
+            "PostToolUse は sensor でも止められない": {
+                "event": "PostToolUse",
+                "entry": {"type": "command", "command": "guard"},
+                "want": "止めない",
+            },
+            "async の hook は止められない": {
+                "event": "PreToolUse",
+                "entry": {"type": "command", "command": "guard", "async": True},
+                "want": "止めない",
+            },
+            "PermissionRequest の prompt は拒否できない": {
+                "event": "PermissionRequest",
+                "entry": {"type": "prompt", "prompt": "check"},
+                "want": "止めない",
+            },
+            "PermissionRequest の command は拒否できる": {
+                "event": "PermissionRequest",
+                "entry": {"type": "command", "command": "guard"},
+                "want": "判定できない",
+            },
+            "知らないイベントは決めない": {
+                "event": "SomethingNew",
+                "entry": {"type": "command", "command": "guard"},
+                "want": "判定できない",
+            },
+        }
+        for tn, tc in testCases.items():
+            with self.subTest(tn), tempfile.TemporaryDirectory() as tmp:
+                base = Path(tmp)
+                hooks = {tc["event"]: [{"hooks": [tc["entry"]]}]}
+                write(base, ".claude/settings.json", settings(hooks))
+                roots = [hi.Root("r", base, False)]
+                items = hi.build_report(roots, base, cloud=True)["cloud"]["items"]
+                self.assertEqual([i["stops"] for i in items], [tc["want"]])
+
+    def test_fixture_lists_missing_hooks_first(self) -> None:
+        args = ("--cloud", "--home", str(HOME), "--user", str(REPO))
+        code, out = run(*args)
+        self.assertEqual(code, 0)
+        rows = [line for line in out.splitlines() if line.startswith("| ")][1:]
+        want = [
+            "hook PreToolUse「secret_guard」",
+            "hook Stop「missing-check」",
+            "hook Stop「prompt:",
+            "hook SessionStart",
+            "hook PostToolUse",
+            "hook Notification",
+            "指示ファイル | ~/",
+        ]
+        for row, start in zip(rows, want):
+            self.assertTrue(row.startswith(f"| {start}"), row)
+        verdicts = [row.split(" | ")[3] for row in rows]
+        self.assertEqual(
+            verdicts,
+            sorted(verdicts, key=["届かない", "公式文書に記載なし", "届く"].index),
+        )
+        self.assertIn(f"{hi.cloud_reach.CHECKED}に読んだ", out)
+        self.assertIn("- [1] https://code.claude.com/docs/en/claude-projects#", out)
+        code, out = run("--json", *args)
+        self.assertEqual(json.loads(out)["cloud"]["checked"], hi.cloud_reach.CHECKED)
+
+    def test_cloud_is_opt_in(self) -> None:
+        self.assertNotIn("cloud", fixture_report())
+
+
 class MainTest(unittest.TestCase):
     def test_before_needs_a_dash_separated_date(self) -> None:
         testCases = {
