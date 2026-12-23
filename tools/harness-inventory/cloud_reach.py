@@ -24,9 +24,7 @@ _SETTINGS = _DOCS + "settings#settings-in-cloud-sessions"
 _AGENTS_MD = _DOCS + "memory#agents-md"
 HOOK_EVENTS_URL = _DOCS + "hooks#exit-code-2-behavior-per-event"
 
-_ONE_REPOSITORY = (
-    "単独のセッションは、1つのリポジトリで始めて後から足していないときだけ"
-)
+_ONE_REPOSITORY = "セッションの途中でリポジトリを足すと届かない"
 
 
 @dataclass(frozen=True)
@@ -56,7 +54,7 @@ REACH: dict[str, Reach] = {
     "allow": Reach(
         MISSING,
         MISSING,
-        "単独のセッションの判定は、Anthropic がホストする環境のもの",
+        "additionalDirectories も同じ。クラウドセッションの判定は、Anthropic がホストする環境のもの",
         (_THREAD, _CARRY),
     ),
     "env": Reach(
@@ -69,7 +67,7 @@ REACH: dict[str, Reach] = {
     "other-settings": Reach(
         UNDOCUMENTED,
         UNDOCUMENTED,
-        "単独のセッションは settings.json を読むが、この設定が効くかは書かれていない",
+        "リポジトリ1つのセッションは settings.json を読むが、この設定が効くかは書かれていない",
         (_THREAD, _SETTINGS),
     ),
     "local-settings": Reach(

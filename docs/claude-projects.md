@@ -47,15 +47,16 @@ hook で止めていた操作は、そのスレッドを自分のマシンで動
 プロジェクトの外のクラウドのセッションは、読む設定が違う
 次の表は、Anthropic がホストする環境で、1つのリポジトリで始めて後から足していないセッションのもの（2026-12-24に読んだ [cloud environments](https://code.claude.com/docs/en/cloud-environments#what-carries-over-from-your-setup) と [settings](https://code.claude.com/docs/en/settings#settings-in-cloud-sessions) のページ）
 
-| 設定 | プロジェクトのスレッド | 単独のクラウドのセッション |
+| 設定 | プロジェクトのスレッド | リポジトリ1つのクラウドセッション |
 |---|---|---|
 | `.claude/settings.json` の hooks と、`ask` / `deny` の permission rules | 届かない | 届く |
-| `.claude/settings.json` の `allow` の permission rules | 届かない | 届かない |
+| `.claude/settings.json` の `allow` の permission rules と `additionalDirectories` | 届かない | 届かない |
 | `.claude/settings.json` の `env` | 届かない | 届く。proxy と TLS の変数は届かない |
 | `.mcp.json` | 届かない | 届く |
 | `.claude/settings.local.json` と手元のユーザー設定 | 届かない | 届かない |
 
 複数のリポジトリで始めたセッションは、各リポジトリの `.claude/settings.json` から `enabledPlugins` と `extraKnownMarketplaces` だけを読み、hooks / permission rules / `env` は読まない
+Claude Tag / PR Steward / Approvals の分類器のセッションは、読む範囲がさらに狭い
 
 表の外の条件
 - プロジェクトに足していないリポジトリは、スレッドが作業の途中で自分に足せる。足したリポジトリの `CLAUDE.md` は始めには無く、次のスレッドにも引き継がない
