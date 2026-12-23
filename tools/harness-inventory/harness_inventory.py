@@ -30,12 +30,12 @@ import sys
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
+import cloud_reach
+
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "rule-loops"))
 
 import rule_loops
-
-import cloud_reach
 
 GUIDE = "guide"
 SENSOR = "sensor"
