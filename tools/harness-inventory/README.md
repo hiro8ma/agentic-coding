@@ -3,6 +3,7 @@
 リポジトリと利用者の設定を読み、コーディングエージェントのハーネスの部品を guide / sensor と computational / inferential の表に棚卸しする
 指示ファイルの規則のうち、登録された決定的な sensor の名前が出るものの割合も出す
 規則ごとに、いちばん新しい Why の日付と強調などの候補の語の種類を出し、ある日より前の Why しか無い規則を並べる
+`--cloud` で、見つけた部品がクラウドのセッションに届くかを出す
 Python 3.9以降の標準ライブラリだけで動く
 
 ## なぜ作ったか
@@ -172,6 +173,35 @@ skill の点検は次のように読む
 - 集計を、「サブエージェントの定義」の節と `--json` の `agents` に出す
 - 2x2 と部品の表のサブエージェントの数は、`name` の無いファイルも数えるので、定義の数と合わないことがある
 
+## クラウドのセッションに届くか
+
+`--cloud` を渡すと、2x2 の表の代わりに、見つけた部品ごとの判定と根拠の URL を出す
+クラウドのセッションは、始め方で読む設定が違うので、判定を2列に分ける
+
+| 列 | 指すもの |
+|---|---|
+| プロジェクトのスレッド | Claude の Projects が始めるクラウドのスレッド |
+| 単独のクラウドのセッション | Projects の外で、1つのリポジトリで始めて後から足していない、Anthropic がホストする環境のセッション |
+
+- 判定は「届く」「届かない」「公式文書に記載なし」の3つ。判定の表と確かめた日は `cloud_reach.py` の1か所に置く。公式文書を読み直したら、両方を一緒に直す
+- 届かない部品（どちらかの列が「届かない」）を先に並べ、その中では操作を止めうる hook を先頭に置く。Stop のように終わるのを引き止める hook は、その次に置く
+- hook が操作を止めるかは、「判定できない」か「止めない」で出す。hook の中身は読まないので、「止める」とは出さない
+- 「止めない」は、公式文書の表で止められないイベントの hook、`async` / `asyncRewake` の hook、PermissionRequest の prompt / agent の hook
+- `env` は変数の数だけを出し、名前と値は出さない
+- Codex と Gemini CLI の設定、CI、linter は Claude Code の設定でないので判定せず、件数だけを出す
+- `--json` では `cloud` の `checked` / `items` / `skipped` に出す。`--cloud` が無ければ `cloud` は出ない
+
+fixture の表の先頭は次のとおり
+
+```text
+| 部品 | 場所 | 件数 | プロジェクトのスレッド | 単独のクラウドのセッション | 操作を止める hook か | 条件と根拠 |
+|---|---|---|---|---|---|---|
+| hook PreToolUse「secret_guard」 | tools/harness-inventory/fixtures/repo/.claude/settings.json | 1本 | 届かない | 届く | 判定できない（PreToolUse は止められるイベントだが、hook の中身は読まない） | 単独のセッションは、1つのリポジトリで始めて後から足していないときだけ[1][2] |
+| hook Stop「missing-check」 | ~/.claude/settings.json | 1本 | 届かない | 届かない | 判定できない（Stop は終わるのを引き止められるイベントだが、hook の中身は読まない） | 手元のマシンに残る[3][2] |
+```
+
+届く範囲の説明と、届かない設定の代わりを置く場所は [docs/claude-projects.md](../../docs/claude-projects.md) にある
+
 ## 出力
 
 fixture に流した出力の先頭は次のとおり
@@ -248,6 +278,7 @@ python3 tools/harness-inventory/harness_inventory.py --user .
 python3 tools/harness-inventory/harness_inventory.py --user
 python3 tools/harness-inventory/harness_inventory.py --json --user . > harness.json
 python3 tools/harness-inventory/harness_inventory.py --user --before 2026-01-01
+python3 tools/harness-inventory/harness_inventory.py --cloud --user .
 ```
 
 | 引数 | 動き |
@@ -257,6 +288,7 @@ python3 tools/harness-inventory/harness_inventory.py --user --before 2026-01-01
 | `--home DIR` | ホームとして読むディレクトリ。既定は利用者のホーム |
 | `--json` | JSON で出す |
 | `--before YYYY-MM-DD` | その日より前の日付の Why しか無い規則を並べる |
+| `--cloud` | クラウドのセッションに届くかを部品ごとに出す |
 
 終了コードは0
 読めないディレクトリを渡したとき、ROOT も `--user` も無いとき、`--before` の日付が `YYYY-MM-DD` の形でないか無い日のときだけ2
@@ -268,7 +300,7 @@ python3 -m unittest discover -s tools/harness-inventory
 ```
 
 fixture は合成のリポジトリとホームで、実在の組織や人の情報と、本物の鍵は含まない
-42件のテストが Python 3.9.6と3.15.0で通り、ruff check と ruff format で確かめた
+46件のテストが Python 3.9.6と3.15.0で通り、ruff check と ruff format で確かめた
 
 次のように実装を壊すと、テストが落ちることも確かめた
 壊した実装は、リポジトリの外の複製で試した
@@ -344,11 +376,28 @@ fixture は合成のリポジトリとホームで、実在の組織や人の情
 | 委任の強制の語を見ない | 候補の語 |
 | 由来の出力に規則の見出しの欄を足す | 由来の出力は位置と種類だけ |
 | `--before` の日付の形を確かめない | `--before` の日付の形（3.15.0で落ちた。3.9.6の `date.fromisoformat` は `20250601` を受けないので、壊しても通る） |
+| hook / ask と deny / `env` / `.mcp.json` のどれかを、プロジェクトのスレッドにも届くとする | 部品ごとの判定（hook は fixture の並びも） |
+| allow を、単独のセッションに届くとする | 部品ごとの判定 |
+| 利用者の設定を届くとする | 部品ごとの判定 / fixture の並び |
+| `AGENTS.md` を届くとする | 部品ごとの判定 |
+| `settings.local.json` を `settings.json` と同じに扱う | 部品ごとの判定 |
+| 判定の表に無い `settings.json` の設定を hook と同じに扱う | 部品ごとの判定 |
+| 下の階層の `CLAUDE.md` を直下と同じに扱う | 部品ごとの判定 |
+| Codex の利用者の設定も判定する | 部品ごとの判定 |
+| `env` の変数を読まない | 部品ごとの判定 |
+| 止められるイベントの hook を「止めない」とする | 止めうる hook / fixture の並び |
+| `async` を見ない / PermissionRequest の prompt を見ない | 止めうる hook |
+| PostToolUse を止められないイベントから外す | 止めうる hook / fixture の並び |
+| 止めうる hook を先頭に並べない / Stop の hook を PreToolUse と同じ順位にする | fixture の並び |
+| `--cloud` が無くても `cloud` を出す | `--cloud` を渡したときだけ |
 
 ## 限界
 
 - 規則と sensor は名前でしか結ばない。名前が出ても、その sensor がその規則を止めるとは限らない（ビルドの workflow の場所を説明しただけの規則も数える）
 - hook の中身は読まない。sensor のイベントに付いた hook が、検査をしているか、記録を転送しているだけかは分からない
+- `--cloud` は公式文書の記述を当てるだけで、クラウドで動かしては確かめない。文書が変わっても、`cloud_reach.py` を直すまで判定は変わらない
+- `--cloud` は、ファイルが commit されているかを見ない。複数のリポジトリのセッション、self-hosted の環境、Claude Tag のセッションでの違いは列に分けていない
+- skill とサブエージェントの frontmatter に書いた hook は読まない
 - plugin の中の hook と skill、managed の設定、`~/.claude.json` のプロジェクトごとの MCP サーバー、Codex の profile ごとの設定、メモリのディレクトリは読まない
 - config.toml は、最上位の1行の値と表の見出しだけを読む。値の中の括弧の数で複数行の配列を飛ばすので、文字列の中に括弧があると読み違える
 - CI の起動の条件と中身は、YAML を解かずに行の形で読む。`npm run lint` のように別のファイルを通して linter を呼ぶ CI は、「名前が出ない」になる
@@ -389,6 +438,7 @@ fixture は合成のリポジトリとホームで、実在の組織や人の情
 
 - Birgitta Böckeler「[Harness engineering for coding agent users](https://martinfowler.com/articles/harness-engineering.html)」（martinfowler.com、2026-04-02）
 - Anthropic「[Unhobbling agent harnesses](https://claude.dev/blog/unhobbling-agent-harnesses/)」（2026-12-08）
+- [Projects のスレッドが読むリポジトリの設定](https://code.claude.com/docs/en/claude-projects#what-threads-pick-up-from-your-repositories)、[クラウドのセッションに引き継がれる設定](https://code.claude.com/docs/en/cloud-environments#what-carries-over-from-your-setup)、[クラウドのセッションの settings](https://code.claude.com/docs/en/settings#settings-in-cloud-sessions)（2026-12-24に読んだ）
 - [Claude Code の hooks](https://code.claude.com/docs/en/hooks)
 - [Claude Code の permissions](https://code.claude.com/docs/en/permissions)
 - [Claude Code のメモリと `.claude/rules/`](https://code.claude.com/docs/en/memory)

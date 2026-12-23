@@ -11,6 +11,7 @@ tags: [claude-code, projects, cloud-sessions, remote-control, hooks, permissions
 
 Projects は、Claude が1本の会話で仕事を受け、スレッド（既定ではクラウドのセッション）に分けて並列に走らせ、報告を集める機能
 クラウドのスレッドには、リポジトリの `CLAUDE.md` と `.claude/` の skills / agents / commands が届き、`.mcp.json` と `.claude/settings.json` の hooks / permission rules / `env` と、手元の Claude Code の設定は届かない
+プロジェクトの外で、1つのリポジトリで始めたクラウドのセッションには、hooks と `.mcp.json` なども届く
 hook で止めていた操作は、そのスレッドを自分のマシンで動かすか、GitHub の側の決まりに移す（後者はこのノートの判断）
 
 ## 仕組み
@@ -30,8 +31,8 @@ hook で止めていた操作は、そのスレッドを自分のマシンで動
 | 設定 | クラウドのスレッド | 自分のマシンのスレッド（Remote Control） |
 |---|---|---|
 | リポジトリの直下の `CLAUDE.md` / `.claude/CLAUDE.md` / `.claude/rules/` | 始めに読む。パスを指定した rules は始めには読まない | 個別の記載なし（※） |
-| `AGENTS.md` | 未確認（公式文書のこのページの本文に `AGENTS` の語が無い。ほかのページは探していない） | 未確認 |
-| `.claude/` の skills / agents / commands | 読む。2026-10-01より前に始まったスレッド、名前がドットで始まるリポジトリを持つスレッド、self-hosted の環境などでは読まない | 個別の記載なし（※）。名前がドットで始まるリポジトリの回避策として、公式文書は Remote Control で動かすことを挙げる |
+| `AGENTS.md` | 公式文書に記載なし（2026-12-24に Projects / クラウドのセッション / cloud environments / settings のページを `AGENTS` で検索して0件）。[メモリのページ](https://code.claude.com/docs/en/memory#agents-md)は、`CLAUDE.md` が無ければ `AGENTS.md` を読むと書くが、クラウドのスレッドには触れない | 個別の記載なし（※） |
+| `.claude/` の skills / agents / commands | 読む。2026-10-01より前に始まったスレッド、名前がドットで始まるリポジトリ（`.github` と `.permissions` を除く）を持ち2026-12-08より前に始まったスレッド、self-hosted の環境などでは読まない。古いスレッドは、新しいスレッドを始めれば読む | 個別の記載なし（※） |
 | `.mcp.json` の MCP サーバー | 読まない。claude.ai の connectors を使う | その機械の MCP サーバーを使う |
 | `.claude/settings.json` の hooks | 動かない | その機械の hooks が動く |
 | `.claude/settings.json` の permission rules | 効かない。auto mode と、スレッドの中での承認に頼る | その機械の permission rules が効く |
@@ -42,6 +43,19 @@ hook で止めていた操作は、そのスレッドを自分のマシンで動
 
 ※ 公式文書の、自分のマシンでスレッドを動かす節は「その機械のファイル / 道具 / MCP サーバー / Claude Code の設定（hooks と permission rules を含む）で動く」とまとめて書く
 このページの本文を `CLAUDE.md` / `env` で検索して当たった行は、どれもクラウドのスレッドについての行だった
+
+プロジェクトの外のクラウドのセッションは、読む設定が違う
+次の表は、Anthropic がホストする環境で、1つのリポジトリで始めて後から足していないセッションのもの（2026-12-24に読んだ [cloud environments](https://code.claude.com/docs/en/cloud-environments#what-carries-over-from-your-setup) と [settings](https://code.claude.com/docs/en/settings#settings-in-cloud-sessions) のページ）
+
+| 設定 | プロジェクトのスレッド | 単独のクラウドのセッション |
+|---|---|---|
+| `.claude/settings.json` の hooks と、`ask` / `deny` の permission rules | 届かない | 届く |
+| `.claude/settings.json` の `allow` の permission rules | 届かない | 届かない |
+| `.claude/settings.json` の `env` | 届かない | 届く。proxy と TLS の変数は届かない |
+| `.mcp.json` | 届かない | 届く |
+| `.claude/settings.local.json` と手元のユーザー設定 | 届かない | 届かない |
+
+複数のリポジトリで始めたセッションは、各リポジトリの `.claude/settings.json` から `enabledPlugins` と `extraKnownMarketplaces` だけを読み、hooks / permission rules / `env` は読まない
 
 表の外の条件
 - プロジェクトに足していないリポジトリは、スレッドが作業の途中で自分に足せる。足したリポジトリの `CLAUDE.md` は始めには無く、次のスレッドにも引き継がない
@@ -133,11 +147,11 @@ git のリポジトリなら、フォルダの設定の Worktree を有効にす
 gh-confirm のマージの確認をブランチ保護の承認で代えられるかは、PR がどの名義で開かれるかによる（確かめていないことを参照）
 レビュー依頼の確認を移す先は見つけていない
 
-クラウドのスレッドで効かなくなる部品は、[harness-inventory](../tools/harness-inventory/README.md) で数えられる
+クラウドのスレッドで効かなくなる部品は、[harness-inventory](../tools/harness-inventory/README.md) の `--cloud` で、根拠の URL と一緒に並べられる
 2026-12-01にこのリポジトリで `python3 tools/harness-inventory/harness_inventory.py .` を流すと、`.claude/settings.json` の hook 2本（leak-scan / gh-confirm）を決定的な sensor として数えた
 
 このリポジトリは直下に `AGENTS.md` を置き、`CLAUDE.md` を置かない
-公式文書は `CLAUDE.md` 系だけを挙げるので、クラウドのスレッドがこのリポジトリの規則を読むかは分からない
+Projects のページは `CLAUDE.md` 系だけを挙げるので、クラウドのスレッドがこのリポジトリの規則を読むかは分からない
 公式文書は、最初に小さな仕事を1つ送り、終わったスレッドを開いて報告と作業を見るよう勧めている
 その1本で、`AGENTS.md` にだけ書いた決まりにスレッドが従うかを見れば、読んだかの手がかりになる（この確かめ方はこのノートの案）
 
@@ -147,9 +161,10 @@ gh-confirm のマージの確認をブランチ保護の承認で代えられる
 - 自分のマシンのスレッドで、`CLAUDE.md` / `.claude/` の skills / agents / commands / `env` がどう読まれるか
 - スレッドの push / PR の作成 / マージが、自分の GitHub アカウントと Claude GitHub App のどちらの名義で行われるか。ruleset の bypass の対象に入る名義なら、GitHub の側の決まりも止めない
 - GitHub の secret scanning の push protection が、leak-scan の止めるものをどこまで覆うか
-- 実際のプロジェクトでの動き。このノートは公式文書の Projects の1ページの本文を読んだだけで、リンク先のページと図は読んでおらず、スレッドも走らせていない
+- 実際のプロジェクトでの動き。このノートは、公式文書の Projects のページの本文と、ほかの4ページの設定が届くかに関わる節を読んだだけで、図は読んでおらず、スレッドも走らせていない
 
 ## 出典
 
 - Let Claude coordinate ongoing work with Projects（Claude Code Docs、2026-12-01に読んだ版）https://code.claude.com/docs/en/claude-projects
+- 同じページの届く設定の節と、設定が届くかに関わる節だけを読んだ [cloud sessions](https://code.claude.com/docs/en/claude-code-on-the-web) / [cloud environments](https://code.claude.com/docs/en/cloud-environments) / [settings](https://code.claude.com/docs/en/settings) / [メモリ](https://code.claude.com/docs/en/memory) のページ（Claude Code Docs、2026-12-24に読んだ版）
 - Claude Projects の Team / Enterprise でのベータの告知（2026-11-30）https://claude.com/resources/articles/claude-projects-beta-on-team-and-enterprise
