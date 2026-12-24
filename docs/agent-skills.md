@@ -2,7 +2,7 @@
 title: "Agent Skills — エージェントに手続き的知識を渡すパッケージ形式"
 date: "2026-06-11"
 updated: "2026-09-30"
-source: "https://www.anthropic.com/news/agent-skills"
+source: "https://www.anthropic.com/news/skills"
 tags: [claude-code, codex, gemini-cli, cursor, agent-skills, agents-md, progressive-disclosure, mcp, code-execution, open-standard]
 ---
 

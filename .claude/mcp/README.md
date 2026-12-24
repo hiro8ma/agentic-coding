@@ -1,6 +1,6 @@
 # MCP Servers
 
-[MCP (Model Context Protocol)](https://code.claude.com/docs/mcp) allows Claude Code to connect to external tools and services.
+[MCP (Model Context Protocol)](https://code.claude.com/docs/en/mcp) allows Claude Code to connect to external tools and services.
 
 ## Configuration
 

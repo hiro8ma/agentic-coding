@@ -107,7 +107,7 @@ Spec Kitを採用済みのリポジトリでは、そのspecs/や.specify/を使
 
 - ユーザー提供教材「Spec Kitによる仕様駆動開発の実践」
 - [Spec Kit](https://github.com/github/spec-kit)
-- [CodexなどのIntegration](https://github.com/github/spec-kit/blob/main/docs/reference/integrations.md)
+- [CodexなどのIntegration](https://github.com/github/spec-kit/blob/main/docs/integrations/index.md)
 - [Installation](https://github.com/github/spec-kit/blob/main/docs/installation.md)
 - [Agentic SDD](https://github.com/github/spec-kit/blob/main/docs/reference/agentic-sdd.md)
 - [Spec template](https://github.com/github/spec-kit/blob/main/templates/spec-template.md)

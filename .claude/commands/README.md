@@ -1,6 +1,6 @@
 # Commands
 
-[Commands](https://code.claude.com/docs/commands) are custom slash commands for Claude Code.
+[Commands](https://code.claude.com/docs/en/commands) are custom slash commands for Claude Code.
 
 ## Usage
 

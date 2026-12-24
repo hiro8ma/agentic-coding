@@ -8,7 +8,7 @@
 
 このリポジトリは、ベンダーをまたいだエージェント駆動開発の再利用可能なナレッジを集める。
 
-扱うのはルールファイル（[CLAUDE.md](https://code.claude.com/docs/memory) / [AGENTS.md](https://agents.md/) / GEMINI.md）、[Agent Skills](https://agentskills.io)（`SKILL.md`）、[コマンド](https://code.claude.com/docs/commands)、[フック](https://code.claude.com/docs/hooks)、[MCP サーバー](https://code.claude.com/docs/mcp)、[設定](https://code.claude.com/docs/settings)。
+扱うのはルールファイル（[CLAUDE.md](https://code.claude.com/docs/en/memory) / [AGENTS.md](https://agents.md/) / GEMINI.md）、[Agent Skills](https://agentskills.io)（`SKILL.md`）、[コマンド](https://code.claude.com/docs/en/commands)、[フック](https://code.claude.com/docs/en/hooks)、[MCP サーバー](https://code.claude.com/docs/en/mcp)、[設定](https://code.claude.com/docs/en/settings)。
 
 Skill は Markdown とディレクトリだけで構成するため、同じ Skill を Claude Code、Codex、Cursor、VS Code / GitHub Copilot、Gemini CLI で使い回せる。
 

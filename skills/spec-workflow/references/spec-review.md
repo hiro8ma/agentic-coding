@@ -55,4 +55,4 @@ Clarifyは公式では任意の工程で、未決事項が無ければ省ける
 Tasks前の設計レビューと、Tasks後のAnalyzeは別の確認として扱う
 使えるSkillやコマンドは導入済みの版で確認し、未導入の工程は対応する文書を読み取って確認する
 
-出典は[Codex連携](https://github.com/github/spec-kit/blob/main/docs/reference/integrations.md)、[仕様駆動開発の工程](https://github.com/github/spec-kit/blob/main/docs/reference/agentic-sdd.md)、[実装後のConverge](https://github.com/github/spec-kit/blob/main/README.md)
+出典は[Codex連携](https://github.com/github/spec-kit/blob/main/docs/integrations/codex.md)、[仕様駆動開発の工程](https://github.com/github/spec-kit/blob/main/docs/reference/agentic-sdd.md)、[実装後のConverge](https://github.com/github/spec-kit/blob/main/README.md)

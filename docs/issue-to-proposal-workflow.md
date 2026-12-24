@@ -195,7 +195,7 @@ Codex では `$speckit-clarify`、Copilot など skill 形式の多くの連携�
 - peter-evans/create-pull-request https://github.com/peter-evans/create-pull-request
 - GitHub Spec Kit https://github.com/github/spec-kit
 - Spec Kit の変更履歴 https://github.com/github/spec-kit/blob/main/CHANGELOG.md
-- Spec Kit の連携先と呼び出し方 https://github.com/github/spec-kit/blob/main/docs/reference/integrations.md
+- Spec Kit の連携先と呼び出し方 https://github.com/github/spec-kit/blob/main/docs/integrations/index.md
 - PromptPwnd（Aikido） https://www.aikido.dev/blog/promptpwnd-github-actions-ai-agents
 - Clinejection（Simon Willison） https://simonwillison.net/2026/Mar/6/clinejection/
 - Warp の software factory の手引き https://docs.warp.dev/guides/agent-workflows/set-up-a-software-factory.md

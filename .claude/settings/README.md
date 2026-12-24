@@ -1,6 +1,6 @@
 # Settings
 
-[Settings](https://code.claude.com/docs/settings) configure Claude Code behavior for your project.
+[Settings](https://code.claude.com/docs/en/settings) configure Claude Code behavior for your project.
 
 ## File Locations
 

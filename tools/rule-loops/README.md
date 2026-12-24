@@ -242,5 +242,5 @@ Python 3.9.6と3.15.0で通ることを確かめた
 ## 参照資料
 
 - 教材「組織学習のループ、4層ループ学習、アンラーニング」
-- [Claude Code のメモリ](https://code.claude.com/docs/memory)
+- [Claude Code のメモリ](https://code.claude.com/docs/en/memory)
 - [AGENTS.md](https://agents.md/)

@@ -1,6 +1,6 @@
 # Hooks
 
-[Hooks](https://code.claude.com/docs/hooks) allow you to run custom commands at various points during Claude Code execution.
+[Hooks](https://code.claude.com/docs/en/hooks) allow you to run custom commands at various points during Claude Code execution.
 
 ## 実装済み Hook
 
