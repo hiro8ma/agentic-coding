@@ -104,7 +104,7 @@ _TASK = re.compile(r"^\[([ xX])\]\s*")
 _TABLE_SEP = re.compile(r"^\s*\|?\s*:?-{2,}:?\s*(?:\|\s*:?-{2,}:?\s*)*\|?\s*$")
 _FOOTNOTE_DEF = re.compile(r"^\s*\[\^([^\]\s]+)\]:\s*(.*)$")
 _HR = re.compile(r"^\s{0,3}([-*_])(?:\s*\1){2,}\s*$")
-_HTML_COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
+_CODE_OR_COMMENT = re.compile(r"(`+)[^\n]+?\1|<!--.*?-->", re.DOTALL)
 _YAML_LINE = re.compile(r"^(?:[\w-]+\s*:|\s+\S|\s*-\s)")
 _SOURCE_HEADER = re.compile(
     r"出典|根拠|ソース|引用|参照|確認方法|証拠|source|evidence|reference|citation|link|url",
@@ -121,7 +121,11 @@ def _cells(line: str) -> list[str]:
 
 
 def _strip_comments(lines: list[str]) -> list[str]:
-    text = _HTML_COMMENT.sub(lambda m: "\n" * m.group(0).count("\n"), "\n".join(lines))
+    # コードも一緒に探して残す。コードの中の <!-- を始まりと読むと、--> までの主張が消える
+    text = _CODE_OR_COMMENT.sub(
+        lambda m: m.group(0) if m.group(1) else "\n" * m.group(0).count("\n"),
+        "\n".join(lines),
+    )
     return text.split("\n")
 
 
