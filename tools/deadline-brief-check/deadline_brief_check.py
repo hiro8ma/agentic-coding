@@ -167,6 +167,7 @@ MISS_REPORT_RULE = "間に合わないときの連絡"
 
 _FENCE = re.compile(r"^\s*(`{3,}|~{3,})")
 _CODE_SPAN = re.compile(r"(`+)(.+?)\1")
+_COMMENT_OR_CODE = re.compile(r"<!--|" + _CODE_SPAN.pattern)
 _URL = re.compile(r"https?://[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%]+")
 _TAG = re.compile(r"<[^<>\n]*>")
 _HEADING = re.compile(r"^ {0,3}(#{1,6})(?:[ \t]+(.*))?$")
@@ -204,7 +205,8 @@ class Heading:
     text: str
 
 
-def _strip_comments(line: str, inside: bool) -> tuple[str, bool]:
+def _strip_comments_and_code(line: str, inside: bool) -> tuple[str, bool]:
+    """左から読み、先に始まった方を採る。コードの中の <!-- を始まりと読むと、後ろの行が全部消える"""
     parts: list[str] = []
     pos = 0
     while pos < len(line):
@@ -216,13 +218,15 @@ def _strip_comments(line: str, inside: bool) -> tuple[str, bool]:
             pos = end + 3
             inside = False
             continue
-        start = line.find("<!--", pos)
-        if start < 0:
+        found = _COMMENT_OR_CODE.search(line, pos)
+        if found is None:
             parts.append(line[pos:])
             break
-        parts.append(line[pos:start])
-        pos = start + 4
-        inside = True
+        parts.append(line[pos : found.start()])
+        pos = found.end()
+        inside = found.group() == "<!--"
+        if not inside:
+            parts.append(" ")
     return "".join(parts), inside
 
 
@@ -246,8 +250,7 @@ def mask(lines: list[str]) -> list[str]:
                 fence = opening.group(1)
                 masked.append("")
                 continue
-        text, in_comment = _strip_comments(line, in_comment)
-        text = _CODE_SPAN.sub(" ", text)
+        text, in_comment = _strip_comments_and_code(line, in_comment)
         text = _URL.sub(" ", text)
         text = _TAG.sub(" ", text)
         masked.append(text.translate(_WIDE))
