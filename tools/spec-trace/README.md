@@ -316,7 +316,7 @@ fixture のテスト（`fixtures/shop/test_shipping.py`）は discover に拾わ
 | 定義の無い接頭辞もテストで探す | 参照の形（定義の無い接頭辞 / 前に英字 / `TestSHIP_1`）/ 既定の場所 / shop の fixture |
 | 見出しや箇条書きだけの規則で、次の行を読まない | 規則の文（見出しの下のフェンス / 下げた行）/ drift の fixture |
 | 同じ ID の定義を1つにまとめる | drift の fixture / Markdown の出力 |
-| 見つけても終了コード0を返す | drift の fixture / Markdown の出力 / `--prefix` の参照 / `--spec` と `--tests` |
+| 見つけても終了コード0を返す | drift の fixture / Markdown の出力 / `--prefix` の参照 / `--spec` と `--tests` / 番号の重なり |
 | 複数の場所で定義された ID を、終了コードに含めない | 番号の重なり（作業ごとに `AC-1` へ戻す / 1つの仕様の中） |
 | `--report-only` でも1を返す | `--report-only` |
 | 既定の探索で `fixtures` と隠しディレクトリを読む | 既定の場所 |
