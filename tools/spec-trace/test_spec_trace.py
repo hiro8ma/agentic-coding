@@ -196,6 +196,10 @@ class DefinitionTest(unittest.TestCase):
             "## 制約", "- AC-1: WHEN a THE SYSTEM SHALL b\n\n## 制約", 1
         )
         self.assertEqual(ids(filled), ["AC-1"])
+        prefixed = text.replace(
+            "## 制約", "- [TODO-1] WHEN a THE SYSTEM SHALL b\n\n## 制約", 1
+        )
+        self.assertEqual(ids(prefixed), ["TODO-1"])
 
 
 class ReferenceTest(unittest.TestCase):
@@ -336,6 +340,40 @@ class FixtureReportTest(unittest.TestCase):
             " / .steering/20261105-coupon/requirements.md:9",
             out,
         )
+
+    def test_reused_ids_fail_even_when_every_rule_is_touched(self) -> None:
+        todo = ".steering/20260708-todo/requirements.md"
+        due = ".steering/20260709-due-date/requirements.md"
+        testCases = {
+            "作業ごとに AC-1 へ戻すと落ちる": {
+                "files": {todo: "- AC-1 x\n", due: "- AC-1 y\n"},
+                "want": 1,
+            },
+            "1つの仕様の中で番号が重なっても落ちる": {
+                "files": {todo: "- AC-1 x\n- AC-01 y\n"},
+                "want": 1,
+            },
+            "前の作業の続きから振れば通る": {
+                "files": {todo: "- AC-1 x\n", due: "- AC-2 y\n"},
+                "want": 0,
+            },
+            "機能ごとに接頭辞を変えれば通る": {
+                "files": {todo: "- [TODO-1] x\n", due: "- [DUE-1] y\n"},
+                "want": 0,
+            },
+        }
+        for tn, tc in testCases.items():
+            with self.subTest(tn), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                touched = " ".join(
+                    i for text in tc["files"].values() for i in ids(text)
+                )
+                write_tree(root, {**tc["files"], "test_a.py": f"# {touched}\n"})
+                code, out = run("--json", str(root))
+                report = json.loads(out)
+                self.assertEqual(report["untested"], [])
+                self.assertEqual(report["stale"], [])
+                self.assertEqual(code, tc["want"])
 
     def test_report_only_exits_zero(self) -> None:
         code, _ = run("--report-only", str(DRIFT))

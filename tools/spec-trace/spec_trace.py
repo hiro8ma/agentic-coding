@@ -19,8 +19,8 @@ Usage:
 付けると、テストは触れるが、期待するレベルのテストが触れない規則も出す。
 ID で結ぶだけで、テストが規則を確かめているかは見ない。
 
-終了コードは、テストのない規則も、どの仕様にもない参照も、期待するレベルのテストがない
-規則もなければ0、あれば1（--report-only なら0）、引数の誤りは2。
+終了コードは、テストのない規則も、どの仕様にもない参照も、複数の場所で定義された ID も、
+期待するレベルのテストがない規則もなければ0、あれば1（--report-only なら0）、引数の誤りは2。
 Python 3.9以降の標準ライブラリだけで動く。
 """
 
@@ -627,7 +627,12 @@ def main(argv: list[str] | None = None) -> int:
     if args.report_only:
         return 0
     summary = report["summary"]
-    found = summary["untested"] or summary["stale"] or summary.get("untested_at_level")
+    found = (
+        summary["untested"]
+        or summary["stale"]
+        or summary["duplicated"]
+        or summary.get("untested_at_level")
+    )
     return 1 if found else 0
 
 
